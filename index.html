@@ -12979,7 +12979,7 @@ function buildNavItems(){
     // When admin has toggled "view as advisor", only show advisor-facing tabs
     const effectiveAdmin = isAdmin && !adminViewAsAdvisor && !staffViewMode;
     const sv = isStaffView();
-    return [
+    return (window._elcAllNavItems=[   // TABUSE-20261130 — raw list kept so Tab Usage can label every tab
       {id:'board',         label:'📋 Deals',         always:true},
       {id:'tasks',         label:'✅ Tasks',          always:true},
       {id:'logCall',       label:'📞 Log Call/Note',   advisor:true, admin:true, manager:true},   // LOGCALL-20261014 · LOGNOTE-20261029 (+ notes)
@@ -13014,10 +13014,11 @@ function buildNavItems(){
       {id:'eshReport',     label:'📰 Eshenbaugh Report', esh:true},   // ESH-20261116 — gated by _eshNavVisible (Ryan only until he opens it)
       {id:'marketReports', label:'📊 Market Reports',  always:true},     // MKTREPORT-20261007; REPORTSALL-20261016 — open to every user (editing stays admin-only)
       {id:'activityLog',   label:'🕵️ Activity Log',   admin:true},
+      {id:'tabUsage',      label:'⏱️ Tab Usage',      admin:true},   // TABUSE-20261130
       {id:'earthnotes',    label:'🌎 EarthNotes',     always:true},
       {id:'valuation',     label:'🔍 Site Research',  advisor:true, admin:true, manager:true, staff:true},
       {id:'exportContacts',label:'📤 Export',        staffOnly:true},
-    ].filter(n=>{
+    ]).filter(n=>{
       if(sv){ // staff view: always tabs + staff-flagged tabs + manager tabs (for office managers) + CRM if enabled
         if(n.staffOnly) return true;   // tabs that exist ONLY inside staff view
         if(n.id==='dashboard' && _finForcedOffice()) return true;   // FINORL-20261120
@@ -14346,15 +14347,389 @@ window.viewCompliance = viewCompliance;
 })();
 /* ═══ end COMPLY-20261016 ═══ */
 
+/* ═══ TABUSE-20261130 — Tab Usage log (admin-only ⏱️ Tab Usage tab) ═════════════
+   Ryan (2026-11-30): admins need to see, week by week, which tabs each person uses
+   and for how long — so unused tabs can be removed, reworked, or pitched to the team.
+
+   RECORDING (every signed-in user):
+     tabUsage/{authUid}_{YYYY-MM-DD, Eastern} →
+       {uid, day, email, name, updatedAt, tabs:{<viewId>:{ms, opens}}}
+     Written with setDoc(merge)+increment(), so several devices/browser tabs add up
+     instead of overwriting each other.
+   • "Active time" = Terra is on screen (document visible) AND the person clicked,
+     typed, scrolled or touched within the last 2 minutes. A tab left open over
+     lunch does not count. Credited in ≤15s slices to the tab that was showing.
+   • "Opens" = the top-level tab changed to this one (live-sync repaints of the same
+     tab are not opens).
+   • Always the REAL signed-in Google account (_fbAuth.currentUser), never the
+     Advisor-View / staff-view persona — an admin previewing Advisor View is
+     logged as themselves.
+   • Deltas buffer in localStorage ('elcTabUsePending') and are removed only after
+     a successful write; a denied/offline write is retried at the next flush
+     (every 2 min, and when the page is hidden/closed).
+   Firestore rule required (docs/tabusage-firestore-rules.md):
+     match /tabUsage/{id} { allow read: if isAdmin();
+       allow create, update: if isSignedIn() && request.resource.data.uid == request.auth.uid
+         && id == request.auth.uid + '_' + request.resource.data.day;
+       allow delete: if false; }
+   ═══════════════════════════════════════════════════════════════════════════ */
+const TABUSE_TICK_MS = 15000, TABUSE_IDLE_MS = 120000, TABUSE_FLUSH_MS = 120000;
+const TABUSE_LS = 'elcTabUsePending';
+const TABUSE_START = '2026-11-30';   // first day of recording — earlier weeks are empty by design
+function _tuDay(ms){ return new Date(ms).toLocaleDateString('en-CA',{timeZone:'America/New_York'}); }
+function _tuAddDays(day, n){ const [y,m,d]=day.split('-').map(Number); return new Date(Date.UTC(y,m-1,d+n)).toISOString().slice(0,10); }
+function _tuMonday(day){ const [y,m,d]=day.split('-').map(Number); const dow=(new Date(Date.UTC(y,m-1,d)).getUTCDay()+6)%7; return _tuAddDays(day,-dow); }
+function _tuFmtDur(ms){ ms=ms||0; if(ms<=0) return '—'; const m=Math.round(ms/60000); if(m<1) return '<1m'; const h=Math.floor(m/60), r=m%60; return h ? (h+'h'+(r?' '+String(r).padStart(2,'0')+'m':'')) : (r+'m'); }
+function _tuFmtDay(day){ const [y,m,d]=day.split('-').map(Number); return new Date(Date.UTC(y,m-1,d)).toLocaleDateString('en-US',{month:'short',day:'numeric',timeZone:'UTC'}); }
+window._tuDay=_tuDay; window._tuMonday=_tuMonday; window._tuAddDays=_tuAddDays; window._tuFmtDur=_tuFmtDur;
+
+(function(){
+  let lastInput = Date.now(), lastTick = Date.now(), lastView = null, flushing = false, lastFlush = Date.now();
+  const mark = () => { lastInput = Date.now(); };
+  ['pointerdown','keydown','wheel','touchstart','scroll','mousemove'].forEach(ev => {
+    try{ window.addEventListener(ev, mark, {passive:true, capture:true}); }catch(_){}
+  });
+  const authUid = () => { try{ return (_fbAuth && _fbAuth.currentUser && _fbAuth.currentUser.uid) || null; }catch(_){ return null; } };
+  const load = () => { try{ return JSON.parse(localStorage.getItem(TABUSE_LS)||'{}')||{}; }catch(_){ return {}; } };
+  const save = p => { try{ localStorage.setItem(TABUSE_LS, JSON.stringify(p)); }catch(_){} };
+  function addTo(p, uid, day, view, ms, opens){
+    const k = uid+'|'+day; const e = p[k] || (p[k] = {uid, day, tabs:{}});
+    const t = e.tabs[view] || (e.tabs[view] = {ms:0, opens:0});
+    t.ms += ms; t.opens += opens;
+  }
+  function add(view, ms, opens){
+    const uid = authUid(); if(!uid || !view) return;
+    const p = load(); addTo(p, uid, _tuDay(Date.now()), String(view), Math.max(0, Math.round(ms)), opens); save(p);
+  }
+  // Credit the time since the last slice to the tab that was showing, if the person was active.
+  function credit(forceVisible){
+    const now = Date.now();
+    const elapsed = Math.min(now - lastTick, TABUSE_TICK_MS * 2);
+    lastTick = now;
+    if(!lastView || !currentUser || elapsed <= 0) return;
+    const visible = forceVisible || document.visibilityState === 'visible';
+    if(visible && (now - lastInput) < TABUSE_IDLE_MS) add(lastView, elapsed, 0);
+  }
+  window._tuNoteView = function(view){
+    if(!currentUser || !view || view === lastView) return;
+    credit(false); lastView = view; add(view, 0, 1);
+  };
+  function tick(){
+    credit(false);
+    if(currentUser && typeof currentView !== 'undefined' && currentView) window._tuNoteView(currentView);
+    if(Date.now() - lastFlush >= TABUSE_FLUSH_MS) window._tuFlush();
+  }
+  window._tuFlush = async function(){
+    if(flushing || !_fbDb || !_fbFns || !_fbFns.increment) return;
+    const uid = authUid(); if(!uid) return;
+    lastFlush = Date.now();
+    const all = load(); const mine = Object.keys(all).filter(k => all[k] && all[k].uid === uid);
+    if(!mine.length) return;
+    flushing = true;
+    const inflight = {}; mine.forEach(k => { inflight[k] = all[k]; delete all[k]; }); save(all);
+    const failed = [];
+    try{
+      const {doc, setDoc, increment} = _fbFns;
+      const au = (_fbAuth && _fbAuth.currentUser) || {};
+      for(const k of Object.keys(inflight)){
+        const e = inflight[k]; const tabs = {};
+        Object.entries(e.tabs||{}).forEach(([v,t]) => { if(t.ms || t.opens) tabs[v] = {ms: increment(t.ms||0), opens: increment(t.opens||0)}; });
+        if(!Object.keys(tabs).length) continue;
+        try{
+          await setDoc(doc(_fbDb, 'tabUsage', uid+'_'+e.day), {
+            uid, day: e.day, email: (au.email||'').toLowerCase(),
+            name: au.displayName || (typeof allProfiles!=='undefined' && allProfiles && allProfiles[uid] && allProfiles[uid].name) || '',
+            updatedAt: Date.now(), tabs
+          }, {merge:true});
+        }catch(err){
+          failed.push(k);
+          if(!window._tuWarned){ window._tuWarned = true; console.warn('[tabUsage] write failed — kept on this device for retry', (err && err.code) || err); }
+        }
+      }
+    } finally {
+      if(failed.length){
+        const p = load();
+        failed.forEach(k => { const e = inflight[k]; Object.entries(e.tabs||{}).forEach(([v,t]) => addTo(p, e.uid, e.day, v, t.ms||0, t.opens||0)); });
+        save(p);
+      }
+      flushing = false;
+    }
+  };
+  setInterval(tick, TABUSE_TICK_MS);
+  document.addEventListener('visibilitychange', () => {
+    if(document.visibilityState === 'hidden'){ credit(true); try{ window._tuFlush(); }catch(_){} }
+    else { lastTick = Date.now(); }
+  });
+  window.addEventListener('pagehide', () => { try{ credit(true); window._tuFlush(); }catch(_){} });
+})();
+
+/* ── Admin view: ⏱️ Tab Usage ───────────────────────────────────────────── */
+window._tuState = window._tuState || { weekStart:null, span:1, office:'', who:'all', key:'', docs:null, loading:false, err:'' };
+
+function _tuRange(){
+  const st = window._tuState;
+  if(!st.weekStart) st.weekStart = _tuMonday(_tuDay(Date.now()));
+  const start = st.weekStart, end = _tuAddDays(start, 7*st.span - 1);
+  const pStart = _tuAddDays(start, -7*st.span), pEnd = _tuAddDays(start, -1);
+  return {start, end, pStart, pEnd};
+}
+function _tuRole(email){
+  const e = (email||'').toLowerCase();
+  if(typeof STAFF_ONLY_EMAILS!=='undefined' && STAFF_ONLY_EMAILS.includes(e)) return 'Staff';
+  try{ if(typeof isAdminEmail==='function' && isAdminEmail(e)) return 'Admin'; }catch(_){}
+  return 'Advisor';
+}
+function _tuTabMeta(){
+  const m = {};
+  (window._elcAllNavItems||[]).forEach(n => { if(n && n.id) m[n.id] = String(n.label||n.id); });
+  m.tabUsage = m.tabUsage || '⏱️ Tab Usage';
+  return m;
+}
+function _tuUniverse(meta){ return Object.keys(meta).filter(id => id !== 'tabUsage'); }   // admin-only tab never shows as 'Not used'
+// Pure aggregation — exercised by tabusage.test.mjs. docs: [{uid,day,email,name,tabs}]
+function _tuAggregate(docs, opt){
+  opt = opt || {};
+  const inR = (d,a,b) => d >= a && d <= b;
+  const people = {}, tabs = {}, prevTabs = {};
+  let prevAny = false;
+  (docs||[]).forEach(dc => {
+    if(!dc || !dc.uid || !dc.day) return;
+    const prof = (opt.profiles||{})[dc.uid] || {};
+    const email = (dc.email || prof.email || '').toLowerCase();
+    const role = opt.roleOf ? opt.roleOf(email) : 'Advisor';
+    const office = prof.office || '';
+    if(opt.office && office.trim().toLowerCase() !== opt.office.trim().toLowerCase()) return;
+    if(opt.who === 'advisors' && role === 'Staff') return;
+    if(opt.who === 'staff' && role !== 'Staff') return;
+    if(opt.who === 'nonadmin' && role !== 'Advisor') return;
+    const cur = inR(dc.day, opt.start, opt.end), prev = opt.pStart && inR(dc.day, opt.pStart, opt.pEnd);
+    if(!cur && !prev) return;
+    Object.entries(dc.tabs||{}).forEach(([v,t]) => {
+      const ms = Number(t && t.ms) || 0, op = Number(t && t.opens) || 0;
+      if(!ms && !op) return;
+      if(prev){ prevAny = true; prevTabs[v] = (prevTabs[v]||0) + ms; return; }
+      const p = people[dc.uid] || (people[dc.uid] = {uid:dc.uid, name: prof.name || dc.name || email || dc.uid, email, office, role, total:0, opens:0, days:new Set(), tabs:{}});
+      p.days.add(dc.day);
+      const pt = p.tabs[v] || (p.tabs[v] = {ms:0, opens:0}); pt.ms += ms; pt.opens += op;
+      p.total += ms; p.opens += op;
+      const tt = tabs[v] || (tabs[v] = {id:v, ms:0, opens:0, users:new Set()}); tt.ms += ms; tt.opens += op; tt.users.add(dc.uid);
+    });
+  });
+  const ids = new Set([...(opt.universe||[]), ...Object.keys(tabs)]);
+  const tabRows = [...ids].map(id => {
+    const t = tabs[id] || {id, ms:0, opens:0, users:new Set()};
+    return {id, ms:t.ms, opens:t.opens, userCount:t.users.size, users:[...t.users], prevMs: prevTabs[id]||0};
+  }).sort((a,b) => (b.ms - a.ms) || (b.opens - a.opens) || a.id.localeCompare(b.id));
+  const personRows = Object.values(people).map(p => ({...p, days:p.days.size})).sort((a,b) => b.total - a.total);
+  return {tabRows, personRows, prevAny, totalMs: personRows.reduce((s,p)=>s+p.total,0)};
+}
+window._tuAggregate = _tuAggregate;
+
+function _tuEsc(s){ return String(s==null?'':s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function _tuInjectStyles(){
+  if(document.getElementById('tu-styles')) return;
+  const st = document.createElement('style'); st.id = 'tu-styles';
+  st.textContent = `
+  .tu-wrap{padding:1.25rem 1.5rem;max-width:1400px;color:var(--text-1)}
+  .tu-head{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem;margin-bottom:.35rem}
+  .tu-h{font-size:1.15rem;font-weight:800;margin:0 .5rem 0 0}
+  .tu-sub{font-size:.82rem;color:var(--text-2);margin:0 0 1rem;line-height:1.5;max-width:900px}
+  .tu-ctrl{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem}
+  .tu-ctrl select{border:1px solid var(--border);background:var(--surface);color:var(--text-1);border-radius:8px;padding:5px 10px;font-size:.82rem;min-height:34px}
+  .tu-nav{display:inline-flex;align-items:center;gap:.4rem;white-space:nowrap}
+  .tu-range{font-weight:700;font-size:.9rem;min-width:150px;text-align:center}
+  .tu-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.7rem;margin:0 0 1rem}
+  .tu-tile{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:.8rem 1rem}
+  .tu-tile-v{font-size:1.45rem;font-weight:800;line-height:1.15}
+  .tu-tile-l{font-size:.75rem;color:var(--text-2);text-transform:uppercase;letter-spacing:.04em;margin-top:.2rem}
+  .tu-card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:1rem;margin-bottom:1rem}
+  .tu-card h3{font-size:.95rem;font-weight:800;margin:0 0 .25rem}
+  .tu-card .tu-note{font-size:.78rem;color:var(--text-2);margin:0 0 .7rem}
+  .tu-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+  .tu-t{border-collapse:collapse;width:100%;font-size:.82rem}
+  .tu-t th{text-align:left;font-weight:700;color:var(--text-2);font-size:.72rem;text-transform:uppercase;letter-spacing:.03em;padding:.45rem .55rem;border-bottom:1px solid var(--border);white-space:nowrap}
+  .tu-t td{padding:.45rem .55rem;border-bottom:1px solid var(--border);vertical-align:top}
+  .tu-t td.num,.tu-t th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .tu-who{color:var(--text-2);font-size:.76rem;line-height:1.4;max-width:420px;min-width:180px}
+  .tu-t td:first-child{white-space:nowrap}
+  .tu-chip{display:inline-block;font-size:.7rem;font-weight:700;padding:1px 8px;border-radius:999px;background:#fdecea;color:#9b1c14;margin-left:.35rem;white-space:nowrap}
+  .tu-up{color:#047857;font-weight:700}.tu-down{color:#b91c1c;font-weight:700}.tu-flat{color:var(--text-2)}
+  .tu-unused{display:flex;flex-wrap:wrap;gap:.4rem}
+  .tu-unused span{font-size:.8rem;padding:3px 10px;border-radius:999px;border:1px solid var(--border);background:var(--surface-2)}
+  .tu-m{border-collapse:separate;border-spacing:0;font-size:.8rem}
+  .tu-m th,.tu-m td{padding:.4rem .5rem;border-bottom:1px solid var(--border);white-space:nowrap}
+  .tu-m th{font-size:.7rem;color:var(--text-2);font-weight:700;vertical-align:bottom}
+  .tu-m td.c{text-align:center;font-variant-numeric:tabular-nums;min-width:66px}
+  .tu-m .stick{position:sticky;left:0;background:var(--surface);z-index:1;text-align:left;min-width:170px}
+  .tu-m .tot{font-weight:800}
+  .tu-h1{background:rgba(0,140,150,.10)}.tu-h2{background:rgba(0,140,150,.22)}.tu-h3{background:rgba(0,140,150,.36)}.tu-h4{background:rgba(0,128,140,.52)}
+  .tu-empty{padding:1.2rem;color:var(--text-2);font-size:.88rem;text-align:center}
+  .tu-banner{border:1px solid #f59e0b;background:#fffbeb;color:#78350f;border-radius:10px;padding:.6rem .85rem;font-size:.82rem;margin-bottom:1rem}
+  .tu-err{border-color:#fca5a5;background:#fef2f2;color:#7f1d1d}
+  html.dark .tu-chip{background:rgba(248,113,113,.15);color:#fca5a5}
+  html.dark .tu-up{color:#6ee7b7} html.dark .tu-down{color:#fca5a5}
+  html.dark .tu-h1{background:rgba(45,212,191,.12)} html.dark .tu-h2{background:rgba(45,212,191,.22)} html.dark .tu-h3{background:rgba(45,212,191,.34)} html.dark .tu-h4{background:rgba(45,212,191,.48)}
+  html.dark .tu-banner{background:rgba(245,158,11,.12);color:#fde68a;border-color:rgba(245,158,11,.5)}
+  html.dark .tu-err{background:rgba(248,113,113,.12);color:#fecaca;border-color:rgba(248,113,113,.5)}
+  @media (max-width:767px){ .tu-wrap{padding:1rem .75rem} .tu-ctrl select{font-size:16px} .tu-range{min-width:0} .tu-nav{width:100%} }
+  `;
+  document.head.appendChild(st);
+}
+
+async function _tuLoad(force){
+  const st = window._tuState, r = _tuRange();
+  const key = r.pStart+'|'+r.end;
+  if(!force && st.docs && st.key === key) return;
+  st.loading = true; st.err = '';
+  try{
+    const {collection, query, where, getDocs} = _fbFns;
+    const snap = await getDocs(query(collection(_fbDb,'tabUsage'), where('day','>=',r.pStart), where('day','<=',r.end)));
+    st.docs = snap.docs.map(d => d.data()); st.key = key;
+  }catch(e){
+    st.docs = []; st.key = key;
+    st.err = (e && e.code === 'permission-denied')
+      ? 'Firestore is blocking the tabUsage collection. Paste the rule in docs/tabusage-firestore-rules.md into Firebase → Firestore → Rules and publish — usage recorded on each device in the meantime is kept and uploads automatically.'
+      : ('Could not load usage: ' + ((e && e.message) || e));
+    console.warn('[tabUsage] load', e);
+  } finally { st.loading = false; }
+}
+
+function viewTabUsage(){
+  if(activeChart){ try{ activeChart.destroy(); }catch(e){} activeChart = null; }
+  if(!currentUser || !currentUser.isAdmin || (typeof adminViewAsAdvisor!=='undefined' && adminViewAsAdvisor) || (typeof staffViewMode!=='undefined' && staffViewMode)){
+    setContent('<div class="tu-empty" style="padding:2rem">⏱️ Tab Usage is admin-only. Switch back to the admin view to open it.</div>'); return;
+  }
+  _tuInjectStyles();
+  const st = window._tuState;
+  if(st.docs && st.key === (_tuRange().pStart+'|'+_tuRange().end)) { _tuRender(); return; }
+  setContent('<div class="tu-wrap"><h2 class="tu-h">⏱️ Tab Usage</h2><div class="tu-empty">Loading usage…</div></div>');
+  _tuLoad(false).then(() => { if(currentView === 'tabUsage') _tuRender(); });
+}
+
+function _tuRender(){
+  const st = window._tuState, r = _tuRange(), meta = _tuTabMeta();
+  const offices = [...new Set(Object.values((typeof allProfiles!=='undefined'&&allProfiles)||{}).map(p => p && p.office).filter(Boolean).map(o => String(o).trim()))].sort();
+  const universe = _tuUniverse(meta);
+  const agg = _tuAggregate(st.docs||[], {start:r.start, end:r.end, pStart:r.pStart, pEnd:r.pEnd, office:st.office, who:st.who, profiles:(typeof allProfiles!=='undefined'&&allProfiles)||{}, roleOf:_tuRole, universe});
+  const label = id => _tuEsc(meta[id] || id);
+  const nameOf = uid => { const p = agg.personRows.find(x => x.uid === uid); return p ? p.name : uid; };
+  const used = agg.tabRows.filter(t => t.ms > 0 || t.opens > 0), unused = agg.tabRows.filter(t => !t.ms && !t.opens);
+  const thisWeek = _tuMonday(_tuDay(Date.now()));
+  const atCurrent = r.start >= thisWeek;
+  const rangeLbl = _tuFmtDay(r.start) + ' – ' + _tuFmtDay(r.end) + (st.span===1 && r.start===thisWeek ? ' (this week)' : '');
+  const trend = t => {
+    if(!agg.prevAny) return '<span class="tu-flat">—</span>';
+    if(!t.prevMs && !t.ms) return '<span class="tu-flat">—</span>';
+    if(!t.prevMs) return '<span class="tu-up">new</span>';
+    const pct = Math.round((t.ms - t.prevMs) / t.prevMs * 100);
+    if(Math.abs(pct) < 5) return '<span class="tu-flat">≈ same</span>';
+    return pct > 0 ? `<span class="tu-up">▲ ${pct}%</span>` : `<span class="tu-down">▼ ${Math.abs(pct)}%</span>`;
+  };
+  const banner = [];
+  if(st.err) banner.push(`<div class="tu-banner tu-err" role="alert">${_tuEsc(st.err)}</div>`);
+  if(r.end < TABUSE_START) banner.push(`<div class="tu-banner">Recording started ${_tuFmtDay(TABUSE_START)}, 2026 — this period is before tracking existed, so it is empty.</div>`);
+  else if(r.start <= TABUSE_START) banner.push(`<div class="tu-banner">Recording started ${_tuFmtDay(TABUSE_START)}, 2026, and only counts people once they reload Terra on the new version. This first period is partial; the week-over-week column fills in from next week.</div>`);
+
+  const summary = agg.tabRows.map(t => {
+    const names = t.users.map(nameOf).sort();
+    return `<tr>
+      <td>${label(t.id)}${(!t.ms && !t.opens) ? '<span class="tu-chip">Not used</span>' : ''}</td>
+      <td class="num">${t.userCount || '—'}</td>
+      <td class="num">${_tuFmtDur(t.ms)}</td>
+      <td class="num">${t.opens || '—'}</td>
+      <td class="num">${t.userCount ? _tuFmtDur(t.ms / t.userCount) : '—'}</td>
+      <td class="num">${trend(t)}</td>
+      <td class="tu-who">${names.length ? _tuEsc(names.join(', ')) : ''}</td></tr>`;
+  }).join('');
+
+  const cols = used.map(t => t.id);
+  const maxCell = Math.max(1, ...agg.personRows.flatMap(p => cols.map(c => (p.tabs[c] && p.tabs[c].ms) || 0)));
+  const heat = ms => { if(!ms) return ''; const f = ms / maxCell; return f > .6 ? 'tu-h4' : f > .3 ? 'tu-h3' : f > .1 ? 'tu-h2' : 'tu-h1'; };
+  const matrix = (!agg.personRows.length || !cols.length) ? '<div class="tu-empty">No tab activity recorded for this period.</div>' : `
+    <div class="tu-scroll"><table class="tu-m">
+      <thead><tr><th class="stick" scope="col">Person</th><th class="c" scope="col">Total</th><th class="c" scope="col">Days</th>${cols.map(c => `<th class="c" scope="col">${label(c)}</th>`).join('')}</tr></thead>
+      <tbody>${agg.personRows.map(p => `<tr>
+        <th class="stick" scope="row" style="font-size:.82rem;color:var(--text-1);font-weight:700">${_tuEsc(p.name)}<div style="font-weight:500;font-size:.72rem;color:var(--text-2)">${_tuEsc([p.role, p.office].filter(Boolean).join(' · '))}</div></th>
+        <td class="c tot">${_tuFmtDur(p.total)}</td><td class="c">${p.days}</td>
+        ${cols.map(c => { const t = p.tabs[c]; const ms = (t && t.ms) || 0, op = (t && t.opens) || 0;
+          return `<td class="c ${heat(ms)}" title="${_tuEsc(p.name)} · ${_tuEsc(meta[c]||c)}: ${_tuFmtDur(ms)} active, ${op} open${op===1?'':'s'}">${(ms||op) ? _tuFmtDur(ms) : ''}</td>`; }).join('')}
+      </tr>`).join('')}</tbody></table></div>`;
+
+  setContent(`<div class="tu-wrap">
+    <div class="tu-head">
+      <h2 class="tu-h">⏱️ Tab Usage</h2>
+      <div class="tu-ctrl" role="group" aria-label="Period">
+        <span class="tu-nav"><button class="ghost-btn" onclick="window._tuShift(-1)" aria-label="Previous period">‹</button>
+        <span class="tu-range" aria-live="polite">${rangeLbl}</span>
+        <button class="ghost-btn" onclick="window._tuShift(1)" aria-label="Next period" ${atCurrent?'disabled':''}>›</button></span>
+        ${atCurrent ? '' : '<button class="ghost-btn" onclick="window._tuThisWeek()">This week</button>'}
+        <select aria-label="Period length" onchange="window._tuSet('span', Number(this.value))">
+          <option value="1" ${st.span===1?'selected':''}>1 week</option><option value="4" ${st.span===4?'selected':''}>4 weeks</option></select>
+        <select aria-label="Office" onchange="window._tuSet('office', this.value)">
+          <option value="">All offices</option>${offices.map(o => `<option value="${_tuEsc(o)}" ${st.office===o?'selected':''}>${_tuEsc(o)}</option>`).join('')}</select>
+        <select aria-label="People" onchange="window._tuSet('who', this.value)">
+          <option value="all" ${st.who==='all'?'selected':''}>Everyone</option>
+          <option value="advisors" ${st.who==='advisors'?'selected':''}>Advisors + admins (no staff)</option>
+          <option value="nonadmin" ${st.who==='nonadmin'?'selected':''}>Advisors only (no admins)</option>
+          <option value="staff" ${st.who==='staff'?'selected':''}>Staff only</option></select>
+        <button class="ghost-btn" onclick="window._tuRefresh(this)">↻ Refresh</button>
+        <button class="ghost-btn" onclick="window._tuCsv()">⬇ CSV</button>
+      </div>
+    </div>
+    <p class="tu-sub">Who opens each tab and how long they actively spend in it. <b>Active time</b> counts only while Terra is on screen and the person has clicked, typed or scrolled in the last 2 minutes, so a tab left open in the background doesn't count. Weeks run Monday–Sunday, Eastern time. Admins previewing Advisor View are counted as themselves.</p>
+    ${banner.join('')}
+    <div class="tu-tiles">
+      <div class="tu-tile"><div class="tu-tile-v">${agg.personRows.length}</div><div class="tu-tile-l">People active</div></div>
+      <div class="tu-tile"><div class="tu-tile-v">${_tuFmtDur(agg.totalMs)}</div><div class="tu-tile-l">Total active time</div></div>
+      <div class="tu-tile"><div class="tu-tile-v">${used.length} <span style="font-size:.9rem;color:var(--text-2)">of ${agg.tabRows.length}</span></div><div class="tu-tile-l">Tabs used</div></div>
+      <div class="tu-tile"><div class="tu-tile-v">${unused.length}</div><div class="tu-tile-l">Tabs nobody used</div></div>
+    </div>
+    ${unused.length ? `<div class="tu-card"><h3>Not used this period</h3><p class="tu-note">Nobody in the current filter opened these. Candidates to remove, rework, or show the team.</p>
+      <div class="tu-unused">${unused.map(t => `<span>${label(t.id)}</span>`).join('')}</div></div>` : ''}
+    <div class="tu-card"><h3>By tab</h3><p class="tu-note">Sorted by total active time. “vs prior” compares with the previous ${st.span===1?'week':'4 weeks'}.</p>
+      <div class="tu-scroll"><table class="tu-t">
+        <thead><tr><th scope="col">Tab</th><th class="num" scope="col">People</th><th class="num" scope="col">Active time</th><th class="num" scope="col">Opens</th><th class="num" scope="col">Avg / person</th><th class="num" scope="col">vs prior</th><th scope="col">Who</th></tr></thead>
+        <tbody>${summary}</tbody></table></div></div>
+    <div class="tu-card"><h3>By person</h3><p class="tu-note">Active time per person per tab — darker = more time. Hover or long-press a cell for opens.</p>${matrix}</div>
+  </div>`);
+}
+
+window._tuShift = function(dir){ const st = window._tuState; _tuRange(); const next = _tuAddDays(st.weekStart, 7*st.span*dir); const cap = _tuMonday(_tuDay(Date.now())); st.weekStart = next > cap ? cap : next; viewTabUsage(); };
+window._tuThisWeek = function(){ window._tuState.weekStart = _tuMonday(_tuDay(Date.now())); viewTabUsage(); };
+window._tuSet = function(k, v){ const st = window._tuState; st[k] = v;
+  if(k === 'span'){ const cap = _tuMonday(_tuDay(Date.now())); if(_tuAddDays(st.weekStart, 7*(st.span-1)) > cap) st.weekStart = _tuAddDays(cap, -7*(st.span-1)); }
+  viewTabUsage(); };
+window._tuRefresh = async function(btn){
+  const restore = (typeof elcBusy === 'function') ? elcBusy(btn, 'Refreshing…') : null;
+  try{ try{ await window._tuFlush(); }catch(_){} await _tuLoad(true); if(currentView === 'tabUsage') _tuRender(); showToast('Usage refreshed', 'success'); }
+  finally{ if(restore) try{ restore(); }catch(_){} }
+};
+window._tuCsv = function(){
+  const st = window._tuState, r = _tuRange(), meta = _tuTabMeta();
+  const agg = _tuAggregate(st.docs||[], {start:r.start, end:r.end, office:st.office, who:st.who, profiles:(typeof allProfiles!=='undefined'&&allProfiles)||{}, roleOf:_tuRole});
+  const q = v => { const s = String(v==null?'':v); return /[",\n]/.test(s) ? '"'+s.replace(/"/g,'""')+'"' : s; };
+  const rows = [['Period start','Period end','Person','Email','Office','Role','Tab','Active minutes','Opens']];
+  agg.personRows.forEach(p => Object.entries(p.tabs).sort((a,b)=>b[1].ms-a[1].ms).forEach(([v,t]) =>
+    rows.push([r.start, r.end, p.name, p.email, p.office, p.role, (meta[v]||v).replace(/^[^\w]+\s*/,''), Math.round((t.ms||0)/60000*10)/10, t.opens||0])));
+  if(rows.length === 1){ showToast('Nothing to export for this period', 'info'); return; }
+  const blob = new Blob([rows.map(rw => rw.map(q).join(',')).join('\n')], {type:'text/csv'});
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `terra-tab-usage_${r.start}_to_${r.end}.csv`;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+};
+window.viewTabUsage = viewTabUsage;
+/* ═══ end TABUSE-20261130 ═══ */
+
+
 
 function renderCurrentView(){
   window._elcScoreCache?.clear();   // elc-v443: week scores are memoised per paint
+  try{ window._tuNoteView && window._tuNoteView(currentView); }catch(_){}   // TABUSE-20261130
   const map={logCall:viewLogCall,exportContacts:viewExportContacts,board:viewBoard,tasks:viewTasks,calendar:viewCalendar,dashboard:viewDashboard,itr:viewITR,compliance:viewCompliance,projection:viewProjection,
     commissions:viewMyCommissions,
     bio:viewAdvisorBio,   // ADVBIO-20261006
     splits:viewSplits,automations:viewAutomations,users:viewUsers,leaderboard:viewLeaderboard,
     manageStages:viewManageStages,officeManagers:viewOfficeManagers,approvedUsers:viewApprovedUsers,officeOverview:viewOfficeOverview,
-    eos:()=>viewEOS(window._eosSub||'rocks'),comps:viewComps,drive:viewDrive,documents:viewDocuments,hr:viewHR,crm:viewCRM,leads:viewLeads,inbox:viewSmartInbox,buyers:viewBuyers,videoProposals:viewVideoProposals,earthnotes:viewEarthNotes,valuation:viewValuation,activityLog:viewActivityLog,agreements:viewAgreements,monthlyReports:viewMonthlyReports,marketReports:viewMarketReports,landListingReport:viewLandListingReport,buyerMatch:viewBuyerMatch,prospecting:viewProspecting,eshReport:viewEshReport};   // LLR-20261116
+    eos:()=>viewEOS(window._eosSub||'rocks'),comps:viewComps,drive:viewDrive,documents:viewDocuments,hr:viewHR,crm:viewCRM,leads:viewLeads,inbox:viewSmartInbox,buyers:viewBuyers,videoProposals:viewVideoProposals,earthnotes:viewEarthNotes,valuation:viewValuation,activityLog:viewActivityLog,tabUsage:viewTabUsage,agreements:viewAgreements,monthlyReports:viewMonthlyReports,marketReports:viewMarketReports,landListingReport:viewLandListingReport,buyerMatch:viewBuyerMatch,prospecting:viewProspecting,eshReport:viewEshReport};   // LLR-20261116
   try {
     (map[currentView]||viewBoard)();
   } catch(e) {
