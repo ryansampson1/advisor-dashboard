@@ -18521,7 +18521,8 @@ async function _valRun(opts){
     </div>`).join('');
 
   // Update map
-  if(!_o && !window._valPinUser) _valUpdateMap(address || (parcel+' '+county+' County Florida'));   // SRPIN-20261130 — a dropped pin is the location; never move it to a geocode of the address
+  const _asmByIds = !_o && !window._valPinUser && !!(parcel || (!address && _asmIds.length)) && !!window._asmPointFromIds;   // ASMPT-20261130
+  if(!_asmByIds){if(!_o && !window._valPinUser) _valUpdateMap(address || (parcel+' '+county+' County Florida')); }   // SRPIN-20261130 — a dropped pin is the location; never move it to a geocode of the address
 
   // ── Confirmed public records FIRST, AI second ────────────────────────────
   // Resolve a coordinate before anything else — the pin if the user dropped one,
@@ -18529,7 +18530,13 @@ async function _valRun(opts){
   // coordinate is a far better lookup key than an address string.
   let _pt = null;
   if(_o){ if(_o.lat!=null && _o.lon!=null) _pt={lat:_o.lat, lon:_o.lon}; }
-  else if(_valMarker){ const q=_valMarker.getLatLng(); _pt={lat:q.lat, lon:q.lng}; }
+  else if(_valMarker && !_asmByIds){ const q=_valMarker.getLatLng(); _pt={lat:q.lat, lon:q.lng}; }   // ASMPT-20261130: a stale / geocoded pin never outranks the typed parcels
+  // ASMPT-20261130 — parcel IDs and no hand-dropped pin (or a card with no geocode): a point inside parcel 1's own outline.
+  if(!_pt && window._asmPointFromIds && (_asmByIds || (_o && (parcel || _asmIds.length)))){
+    try{ const q=await window._asmPointFromIds(_asmIds.length?_asmIds:[parcel]); if(q){ _pt={lat:q.lat, lon:q.lon}; if(!_o && typeof _valPlacePin==='function') await _valPlacePin(q.lat, q.lon, false); } }
+    catch(e){ console.warn('[ASMPT] parcel location', e); }
+    if(!_pt && _asmByIds) _valUpdateMap(address || (parcel+' '+county+' County Florida'));   // outline not found: geocode as before
+  }
   if(!_pt){
     try{
       const g = await _prGeocode((address || (parcel+' '+county+' County')) + ', FL');
@@ -20056,6 +20063,7 @@ async function _omResolvePoint(address, parcel, county, cardConf){
   if(!cardConf){ try{ if(typeof _valMarker!=='undefined' && _valMarker){ const q=_valMarker.getLatLng(); return {lat:q.lat, lon:q.lng, src:'pin'}; } }catch(e){} }
   const c = cardConf || window._valConfirmed;
   if(c && c.lat!=null && c.lon!=null) return {lat:c.lat, lon:c.lon, src:'research'};
+  if(parcel && window._asmPointFromIds){ try{ const q=await window._asmPointFromIds(_omSplitIds([parcel])); if(q) return q; }catch(e){ console.warn('[ASMPT]', e); } }   // ASMPT-20261130
   if(typeof _prGeocode==='function'){
     const g = await _prGeocode((address || (String(parcel||'').split(',')[0]+' '+county+' County'))+', FL');   // ASMSR-20261130: first parcel of a set
     if(g && g.lat!=null) return {lat:g.lat, lon:g.lon, src:'geocode'};
@@ -22618,6 +22626,7 @@ window._valAsmStart = function(o){
     if(o.pt && typeof _omParcelSet==='function'){ try{ set=await _omParcelSet(o.pt, o.address||'', ids); }catch(e){ console.warn('[ASMSR] outlines', e&&e.message); } }
     if(set && !(set.count>1) && !(set.parcels && set.parcels.length)) set=null;   // single-parcel fallback: no per-parcel outlines
     const geo={}; ((set&&set.parcels)||[]).forEach(g=>{ geo[_asmKey(g.id)]=g; });
+    try{ const miss=ids.filter(id=>!geo[_asmKey(id)]); if(miss.length && window._asmParcelGeoms) (await window._asmParcelGeoms(miss)).forEach(g=>{ const A=g.attrs||{}; geo[_asmKey(g.id)]={id:g.id, rings:g.rings, sqft:+A.LND_SQFOOT||null, addr:A.PHY_ADDR1||'', owner:A.OWN_NAME||''}; }); }catch(e){ console.warn('[ASMPT] outlines', e); }   // ASMPT-20261130
     // Parcel 1 reuses the main research only when that research really is parcel 1 (same digits+letters,
     // or same digits — roll formats differ); otherwise it is looked up like the others.
     const lead=_asmKey(ids[0]), same=x=>{ const k=_asmKey(x), d=k.replace(/\D/g,''); return !!k && (k===lead || (d.length>=6 && d===lead.replace(/\D/g,''))); };
@@ -22766,6 +22775,51 @@ window._valAsmShow = function(resultsEl, a){
   document.head.appendChild(st);
 })();
 /* ===== ASMSR_BLOCK_END ===== */
+/* =======================================================
+   📍 PARCEL-ID LOCATION FOR SITE RESEARCH / OM / PROPOSAL — marker ASMPT-20261130
+   Ryan (2026-11-30): a 3-parcel Site Research (Lake Pythias, Highlands Co — parcel IDs + "3073 CR 627, Avon Park")
+   came back right, but the 📝 Proposal showed "No location" on the cover, aerial and location map.
+   Cause: every map page needs a point, and the only sources were a map pin, the research's own point, or a
+   geocode of the typed text. Rural "CR 627" addresses and parcel IDs don't geocode, so there was no point. The
+   research itself still worked because the property-appraiser lookup goes by parcel ID.
+   Fix: when parcel IDs are typed and no pin was dropped by hand, the parcels' own outlines in the FGIO statewide
+   cadastral (looked up by PARCEL_ID / PARCELNO) are the location: the pin goes on a point inside parcel 1 and the
+   point facts, outlines, OM and proposal all key off it. A hand-dropped pin still wins (SRPIN-20261130); an
+   address with no parcel ID still geocodes as before. 📋 OM / 📝 Proposal reopened from 🗂 Saved or built from a
+   card use the same lookup before geocoding. The 🧩 assemblage rows fill any outline the nearby search missed.
+   ======================================================= */
+// [{id, rings, attrs}] for the IDs the cadastral has, in the order asked.
+window._asmParcelGeoms = async function(ids){
+  ids=_asmSplit(ids).slice(0,_ASM.MAX);
+  if(!ids.length || typeof _omJSON!=='function' || typeof _OM_CADASTRAL==='undefined') return [];
+  const forms=[...new Set([].concat(...ids.map(id=>{
+    const u=String(id).trim().toUpperCase();
+    return [u, u.replace(/[^0-9A-Z]/g,'')].concat(typeof _omPidKeys==='function' ? _omPidKeys(u) : []);
+  })))].filter(x=>x.length>=6).slice(0,60).map(x=>"'"+x.replace(/'/g,"''")+"'");
+  if(!forms.length) return [];
+  const want=ids.map(id=>({id, keys:[_asmKey(id)].concat(typeof _omPidKeys==='function'?_omPidKeys(id):[]), feat:null}));
+  const take=feats=>(feats||[]).forEach(f=>{
+    if(!f || !f.geometry || !f.geometry.rings || !f.geometry.rings.length) return;
+    const fk=[f.attributes.PARCEL_ID, f.attributes.PARCELNO].map(_asmKey).filter(Boolean);
+    want.forEach(w=>{ if(!w.feat && w.keys.some(k=>fk.includes(k))) w.feat=f; });
+  });
+  for(const fld of ['PARCEL_ID','PARCELNO']){
+    if(want.every(w=>w.feat)) break;
+    try{
+      const d=await _omJSON(_OM_CADASTRAL+'?'+_omQS({where:fld+' IN ('+forms.join(',')+')', outFields:'PARCEL_ID,PARCELNO,PHY_ADDR1,LND_SQFOOT,OWN_NAME,CO_NO', returnGeometry:'true', outSR:'4326', f:'json'}), 25000);
+      if(d && !d.error) take(d.features);
+    }catch(e){ console.warn('[ASMPT] parcel lookup', e&&e.message); }
+  }
+  return want.filter(w=>w.feat).map(w=>({id:w.id, rings:w.feat.geometry.rings, attrs:w.feat.attributes||{}}));
+};
+// A point inside the first parcel the cadastral has (parcel 1 when it is found), or null.
+window._asmPointFromIds = async function(ids){
+  const g=await window._asmParcelGeoms(ids);
+  if(!g.length) return null;
+  const ip=_asmInteriorPoint(g[0].rings);
+  return ip ? {lat:ip.lat, lon:ip.lon, src:'parcel', id:g[0].id} : null;
+};
+/* ===== ASMPT_BLOCK_END ===== */
 
 /* =======================================================
    VIEW: BOARD (KANBAN)
