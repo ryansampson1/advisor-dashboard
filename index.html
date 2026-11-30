@@ -2398,6 +2398,7 @@ const APP_CONFIG = {
   // 📬 Monthly Owner Reports (MREPORT-20261006). access: 'owner' | 'admins' | 'all' — overridden from eos/settings.monthlyReports
   monthlyReports: { access: 'all',   /* REPORTSALL-20261016 — opened to all users */ workerUrl: 'https://elc-report-worker.dirtdog.workers.dev' },
   prospecting: { access: 'owner', postcardsUrl: 'https://elc-ai-proxy.dirtdog.workers.dev/postcards', approverEmails: ['ryan@thedirtdog.com'], logoUrl: 'https://terra.dirtdog.com/esh/assets/logo.png', returnAddress: { line1: '304 S. Willow Ave.', city: 'Tampa', state: 'FL', zip: '33606' } },   // PROSPECT-20261120 — 'owner' = Ryan only | 'admins' | 'all'; overridden from eos/settings.prospecting (⚙ Access on the tab)
+  tabGate: { leads: 'owner', buyers: 'owner' },   // TABGATE-20261130 — Leads + Buyers pulled from everyone's nav (not deleted); 'owner' = Ryan only | 'admins' | 'all' (= normal role flags); overridden from eos/settings.tabGate via each page's ⚙ Access
   buyerMatch: { access: 'owner' },   // BUYERMATCH-20261117 — BMPRIV-20261130: superseded by accessV2 (default 'all' — every user gets their own private Buyer Match); eos/settings.buyerMatch.accessV2 from ⚙ Access
   landListingReport: { access: 'all' },   // LLRGROUP-20261119 default — Ryan opened it to all users 2026-11-19 (   // LLR-20261116 — 'owner' = Ryan only | 'admins' | 'all'; overridden from eos/settings.landListingReport (⚙ Access on the tab)
   eshReport: { access: 'owner', writers: [] },   // ESH-20261116 — 'owner' (Ryan) | 'writers' | 'admins' | 'all'; overridden from eos/settings.eshReport
@@ -10125,6 +10126,7 @@ const FB = {
           if(payload.mcBlast && typeof payload.mcBlast==='object') APP_CONFIG.mcBlast={...(APP_CONFIG.mcBlast||{}), ...payload.mcBlast};   // MCBLAST-20261007
           if(payload.monthlyReports && typeof payload.monthlyReports==='object'){ const _mrPrev=(APP_CONFIG.monthlyReports||{}).access; APP_CONFIG.monthlyReports={...(APP_CONFIG.monthlyReports||{}), ...payload.monthlyReports}; if(_mrPrev!==APP_CONFIG.monthlyReports.access && currentUser && typeof renderShell==='function'){ try{ renderShell(); renderCurrentView(); }catch(_){} } } // MREPORT-20261006
           if(payload.prospecting && typeof payload.prospecting==='object'){ const _pzPrev=(APP_CONFIG.prospecting||{}).access; APP_CONFIG.prospecting={...(APP_CONFIG.prospecting||{}), ...payload.prospecting}; if(_pzPrev!==APP_CONFIG.prospecting.access && currentUser && typeof renderShell==='function'){ try{ renderShell(); renderCurrentView(); }catch(_){} } }   // PROSPECT-20261120
+          if(payload.tabGate && typeof payload.tabGate==='object'){ const _tgPrev=JSON.stringify(APP_CONFIG.tabGate||{}); APP_CONFIG.tabGate={...(APP_CONFIG.tabGate||{}), ...payload.tabGate}; if(_tgPrev!==JSON.stringify(APP_CONFIG.tabGate) && currentUser && typeof renderShell==='function'){ try{ renderShell(); renderCurrentView(); }catch(_){} } }   // TABGATE-20261130
           if(payload.buyerMatch && typeof payload.buyerMatch==='object'){ const _bmPrev=(APP_CONFIG.buyerMatch||{}).accessV2; APP_CONFIG.buyerMatch={...(APP_CONFIG.buyerMatch||{}), ...payload.buyerMatch}; if(_bmPrev!==APP_CONFIG.buyerMatch.accessV2 && currentUser && typeof renderShell==='function'){ try{ renderShell(); renderCurrentView(); }catch(_){} } }   // BUYERMATCH-20261117
           if(payload.landListingReport && typeof payload.landListingReport==='object'){ const _llrPrev=(APP_CONFIG.landListingReport||{}).access; APP_CONFIG.landListingReport={...(APP_CONFIG.landListingReport||{}), ...payload.landListingReport}; if(_llrPrev!==APP_CONFIG.landListingReport.access && currentUser && typeof renderShell==='function'){ try{ renderShell(); renderCurrentView(); }catch(_){} } }   // LLR-20261116
           if(payload.eshReport && typeof payload.eshReport==='object'){ const _eshPrev=JSON.stringify([(APP_CONFIG.eshReport||{}).access,(APP_CONFIG.eshReport||{}).writers]); APP_CONFIG.eshReport={...(APP_CONFIG.eshReport||{}), ...payload.eshReport}; if(_eshPrev!==JSON.stringify([APP_CONFIG.eshReport.access,APP_CONFIG.eshReport.writers]) && currentUser && typeof renderShell==='function'){ try{ renderShell(); renderCurrentView(); }catch(_){} } }   // ESH-20261116
@@ -13024,6 +13026,7 @@ function buildNavItems(){
     ]).filter(n=>{
       if(sv){ // staff view: always tabs + staff-flagged tabs + manager tabs (for office managers) + CRM if enabled
         if(n.staffOnly) return true;   // tabs that exist ONLY inside staff view
+        { const _tg=window._tgNav(n.id,false,true); if(_tg!==null) return _tg; }   // TABGATE-20261130
         if(n.id==='dashboard' && _finForcedOffice()) return true;   // FINORL-20261120
         if(n.pz) return _pzNavVisible(false,true);   // PROSPECT-20261120
         if(n.bm) return _bmNavVisible(false,true);   // BUYERMATCH-20261117
@@ -13037,6 +13040,7 @@ function buildNavItems(){
         return false;
       }
       if(!effectiveAdmin && ADVISOR_VIEW_HIDDEN_TABS.includes(n.id)) return false;   // ADVHIDE-20261014
+      { const _tg=window._tgNav(n.id,effectiveAdmin,false); if(_tg!==null) return _tg; }   // TABGATE-20261130
       if(n.id==='dashboard' && _finForcedOffice()) return true;   // FINORL-20261120
       if(n.esh) return _eshNavVisible(effectiveAdmin,false);   // ESH-20261116
       if(n.pz) return _pzNavVisible(effectiveAdmin,false);   // PROSPECT-20261120
@@ -47496,7 +47500,46 @@ async function createLead(data, runAgent){
 }
 
 // ── VIEW: LEADS ─────────────────────────────────────────────────────────────
+// ── TABGATE-20261130 — Leads + Buyers hidden from every user's nav (code + data untouched) ──
+// mode per tab: 'owner' (Ryan only) | 'admins' | 'all' (back to the tab's normal advisor/admin/manager flags)
+const TG_OWNER_EMAILS=['ryan@thedirtdog.com'];
+const TG_LABELS={leads:'🎯 Leads',buyers:'🏡 Buyers'};
+function _tgMode(id){ const g=APP_CONFIG.tabGate||{}; return g[id]||'owner'; }
+function _tgIsOwner(){ return !!(currentUser && TG_OWNER_EMAILS.includes(String(currentUser.email||'').toLowerCase())); }
+// null = not gated / mode 'all' (fall through to normal flags); true/false = decided here
+window._tgNav=function(id,effectiveAdmin,sv){
+  if(!(id in TG_LABELS) || !currentUser) return null; const m=_tgMode(id);
+  if(m==='all') return null; if(sv) return false; if(m==='admins') return !!effectiveAdmin;
+  return !!(effectiveAdmin && _tgIsOwner());
+};
+function _tgCanSee(id){ if(!currentUser) return false; const m=_tgMode(id); if(m==='all'||_tgIsOwner()) return true; if(m==='admins') return !!currentUser.isAdmin; return false; }
+function _tgBounce(id){ if(_tgCanSee(id)) return false; currentView='board'; try{ renderShell(); }catch(_){} viewBoard(); return true; }
+function _tgBtn(id){ return _tgIsOwner()?`<button type="button" onclick="window._tgAccess('${id}')" title="Choose who sees this tab" class="text-xs border border-gray-300 rounded-lg px-3 py-1.5 bg-white text-gray-700 hover:bg-gray-50 font-semibold">⚙ Access${_tgMode(id)==='owner'?' · hidden':''}</button>`:''; }
+window._tgAccess=function(id){
+  if(!_tgIsOwner()) return; const a=_tgMode(id);
+  document.getElementById('tg-acc-ov')?.remove();
+  const ov=document.createElement('div'); ov.id='tg-acc-ov'; ov.className='fixed inset-0 flex items-center justify-center';
+  ov.style.cssText='background:rgba(0,0,0,.45);z-index:9999;padding:1rem';
+  const opt=(v,t,d)=>`<label style="display:flex;gap:.6rem;align-items:flex-start;cursor:pointer;padding:.6rem 0;border-bottom:1px solid #f1f5f9"><input type="radio" name="tg-acc" value="${v}" ${a===v?'checked':''} style="margin-top:.2rem;width:18px;height:18px;accent-color:#0d9488"><span><b class="text-gray-800">${t}</b><br><span class="text-xs text-gray-500">${d}</span></span></label>`;
+  ov.innerHTML=`<div role="dialog" aria-modal="true" aria-label="Who can see ${TG_LABELS[id]}" class="bg-white rounded-xl shadow-xl" style="width:min(460px,100%);padding:1.1rem 1.25rem">
+    <div style="display:flex;align-items:center;margin-bottom:.4rem"><h2 class="text-gray-800" style="font-size:1rem;font-weight:700">Who can see ${TG_LABELS[id]}?</h2><button type="button" aria-label="Close" style="margin-left:auto;background:none;border:none;font-size:1.1rem;cursor:pointer" class="text-gray-500" onclick="document.getElementById('tg-acc-ov').remove()">✕</button></div>
+    ${opt('owner','Only me','Hidden from everyone else’s menu. Nothing is deleted.')}${opt('admins','Admins','Admins see the tab; advisors, office managers and staff don’t.')}${opt('all','Everyone it used to show for','Advisors, admins and office managers, as before.')}
+    <div style="display:flex;gap:.5rem;margin-top:.9rem"><button type="button" class="text-sm border border-gray-300 rounded-lg px-3 py-1.5 bg-white text-gray-700" onclick="document.getElementById('tg-acc-ov').remove()">Cancel</button><button type="button" class="text-sm rounded-lg px-4 py-1.5 font-semibold" style="margin-left:auto;background:#0d9488;color:#fff;border:none" onclick="window._tgAccessSave('${id}',this)">Save</button></div></div>`;
+  ov.addEventListener('click',e=>{ if(e.target===ov) ov.remove(); });
+  ov.addEventListener('keydown',e=>{ if(e.key==='Escape') ov.remove(); });
+  document.body.appendChild(ov); ov.querySelector('input:checked')?.focus();
+};
+window._tgAccessSave=async function(id,btn){
+  if(!_tgIsOwner()) return;
+  const v=(document.querySelector('input[name="tg-acc"]:checked')||{}).value||'owner'; const done=(typeof elcBusy==='function')?elcBusy(btn,'Saving…'):()=>{};
+  try{ const {doc,setDoc}=_fbFns; await setDoc(doc(_fbDb,'eos','settings'),{tabGate:{[id]:v}},{merge:true});
+    APP_CONFIG.tabGate={...(APP_CONFIG.tabGate||{}),[id]:v};
+    document.getElementById('tg-acc-ov')?.remove(); showToast('Access saved','success'); try{ renderShell(); }catch(_){} renderCurrentView(); }
+  catch(e){ showToast('Could not save: '+e.message,'error'); } finally{ done(); }
+};
+
 function viewLeads(){
+  if(_tgBounce('leads')) return;   // TABGATE-20261130
   bootLeads();
   const isMgr = _leadsMgrView();
   const visible = allLeads.filter(_leadVisible);
@@ -47565,6 +47608,7 @@ function viewLeads(){
         <div class="text-xs text-gray-500 mt-0.5">Powered by the ELC Lead Gen Program · ${active.length} active lead${active.length===1?'':'s'}</div>
       </div>
       <div class="flex items-center gap-2 flex-wrap">
+        ${_tgBtn('leads')}
         ${isMgr?`<select onchange="window._leadsFilter=this.value;if(this.value==='mine')window._leadsAdvisorFilter='';viewLeads()" class="text-xs border rounded-lg px-2 py-1.5 bg-white">
           <option value="active" ${(window._leadsFilter==='active'||!window._leadsFilter)?'selected':''}>All advisors</option>
           <option value="mine" ${window._leadsFilter==='mine'?'selected':''}>My leads</option>
@@ -47997,6 +48041,7 @@ window._buyersSubtab = window._buyersSubtab || 'match';
 //   source:'manual'|'survey'|'website', updatedAt:timestamp }
 
 function viewBuyers(){
+  if(_tgBounce('buyers')) return;   // TABGATE-20261130
   const sub = window._buyersSubtab || 'match';
   const tabs = [
     {id:'match',    label:'🔍 Match a property'},
@@ -48009,9 +48054,10 @@ function viewBuyers(){
       <!-- Header -->
       <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 20px 10px;border-bottom:1px solid #e5e7eb;">
         <h2 style="font-size:18px;font-weight:600;color:#111;">🏡 Buyers</h2>
+        <div style="display:flex;gap:8px;align-items:center">${_tgBtn('buyers')}
         <button onclick="window._buyersOpenSurveyModal()" style="padding:6px 14px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:6px;font-size:13px;font-weight:600;color:#1d4ed8;cursor:pointer;">
           📬 Send quarterly survey
-        </button>
+        </button></div>
       </div>
       <!-- Sub-tabs -->
       <div style="display:flex;gap:0;border-bottom:1px solid #e5e7eb;padding:0 20px;background:#fff;">
