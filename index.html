@@ -61068,7 +61068,8 @@ function _llrgOpenToAll(){ try{ const c=_llrCfg(); if(_llrIsOwner() && c.access!
    last issue); "Save & send tasks" gives each a 📰 task with the due date. Writers upload a Word file (or paste) under
    📝 My Article — Terra pulls the text, headings, bullets and pictures, formats the pages and shows a preview.
    Data: eshReports/{YYYY-QN} (issue) + eshReports/{YYYY-QN}/articles/{id} (advisor articles use id = their uid).
-   Access: APP_CONFIG.eshReport.access 'owner' (Ryan only — default) | 'writers' (admins + this issue's writers) | 'admins' | 'all'.
+   Access: APP_CONFIG.eshReport.access 'owner' (Ryan only) | 'writers' (admins + this issue's writers) | 'admins' | 'all'.
+   ESHALL-20261130: reads as 'all' until Ryan changes ⚙ Access; non-editors see every card read-only; Bill is an editor (ESH_EDITOR_EMAILS).
    ======================================================= */
 const ESH_OWNER_EMAILS=['ryan@thedirtdog.com'];
 const ESH_A='esh/assets/';
@@ -61080,9 +61081,14 @@ const ESH_KIND_ORDER={marketplace:1, transactions:2, regulation:3, feature:4, fo
 const ESH_STD=[['dogpound','Firm news — people, events, community'],['marketplace','Market intel by county — announcements, projects, approvals, absorption'],['transactions','Notable land sales in our markets this quarter — buyer, seller, acres, price, planned use (a table works well)'],['regulation','New laws, rules and court decisions that affect Florida land — Legislature, counties, water management districts, FEMA'],['founder','Bill’s column']];
 const ESH_DEFAULT_HEAD={dogpound:'Inside the Dog Pound', marketplace:'Around the Marketplace', transactions:'Land Transactions', regulation:'Regulatory Update', founder:'Founder’s Firewood'};
 function _eshKindLabel(k){ return (ESH_KINDS.find(x=>x[0]===k)||[k,k])[1]; }
-function _eshCfg(){ return (APP_CONFIG.eshReport = APP_CONFIG.eshReport || {access:'owner', writers:[]}); }
+// ESHALL-20261130 (Ryan): "allow all users to see everything not just their article. Bill needs to be able to see everything and make changes."
+//   Everyone gets the tab and sees the whole issue (read-only unless they're an editor; a writer still edits their own article).
+//   Access reads as 'all' unless Ryan picks something else in ⚙ Access AFTER this release (accessChangedAt > ESH_OPENALL_TS).
+const ESH_OPENALL_TS=1796067933000;
+const ESH_EDITOR_EMAILS=['bill@thedirtdog.com'];   // editors besides Ryan / admins / staff — needs the Firestore rule in docs/esh-report-firestore-rules.md
+function _eshCfg(){ const c=(APP_CONFIG.eshReport = APP_CONFIG.eshReport || {access:'owner', writers:[]}); return (c.access!=='all' && !((+c.accessChangedAt||0)>ESH_OPENALL_TS)) ? {...c, access:'all'} : c; }
 function _eshIsOwner(){ return !!(currentUser && ESH_OWNER_EMAILS.includes(String(currentUser.email||'').toLowerCase())); }
-function _eshIsEditor(){ return !!(currentUser && (_eshIsOwner()||currentUser.isAdmin||currentUser.isStaff)); }   // builds the issue, edits any article
+function _eshIsEditor(){ return !!(currentUser && (_eshIsOwner()||currentUser.isAdmin||currentUser.isStaff||ESH_EDITOR_EMAILS.includes(String(currentUser.email||'').toLowerCase()))); }   // builds the issue, edits any article
 function _eshIsWriter(){ return !!(currentUser && (_eshCfg().writers||[]).includes(currentUser.uid)); }
 function _eshCanAccess(){ if(!currentUser) return false; if(_eshIsOwner()) return true; const a=_eshCfg().access||'owner';
   if(a==='all') return true; if(a==='admins') return !!currentUser.isAdmin; if(a==='writers') return !!(currentUser.isAdmin||_eshIsWriter()); return false; }
@@ -61229,7 +61235,7 @@ async function viewEshReport(){
   _eshInjectStyles();
   if(!_eshCanAccess()){ setContent(`<div class="mr-wrap"><div class="mr-card" style="padding:2rem;text-align:center"><div style="font-size:2rem">🔒</div><p style="margin-top:.5rem;font-weight:700;color:var(--text-1)">The Eshenbaugh Report isn’t open to your account yet.</p></div></div>`); return; }
   const S=_eshS();
-  if(!S.issues[S.q]){ setContent(`<div class="mr-wrap"><p class="mr-muted" style="padding:2rem">Loading the ${_mrEsc(_llrQLabel(S.q))} issue…</p></div>`); await _eshLoad(S.q); if(_eshIsEditor()) await _eshLoadHistory(); if(currentView!=='eshReport') return; }
+  if(!S.issues[S.q]){ setContent(`<div class="mr-wrap"><p class="mr-muted" style="padding:2rem">Loading the ${_mrEsc(_llrQLabel(S.q))} issue…</p></div>`); await _eshLoad(S.q); await _eshLoadHistory(); if(currentView!=='eshReport') return; }
   const I=S.issues[S.q], A=S.arts[S.q]||{}; const ed=_eshIsEditor(); const a=_eshCfg().access||'owner';
   const qOpts=(()=>{ const o=[]; const n=new Date(); let y=n.getFullYear(), q=Math.floor(n.getMonth()/3)+1; q++; if(q>4){q=1;y++;} for(let i=0;i<8;i++){ const k=_llrQKey(y,q); o.push(`<option value="${k}" ${k===S.q?'selected':''}>${_llrQLabel(k)}</option>`); q--; if(q<1){ q=4; y--; } } return o.join(''); })();
   const accLbl={owner:'Only you',writers:'You, admins & this issue’s writers',admins:'Admins only',all:'Open to all users'}[a]||a;
@@ -61241,12 +61247,12 @@ async function viewEshReport(){
         <label class="sr-only" for="esh-q">Issue</label>
         <select id="esh-q" class="mr-select" onchange="window._eshSetQ(this.value)">${qOpts}</select>
         ${_eshIsOwner()?`<button type="button" class="mr-btn" onclick="window._eshAccess()">⚙ Access</button>`:''}
-        ${ed?`<button type="button" class="mr-btn mr-btn-teal" onclick="window._eshGenerate('preview',this)">👁 Preview issue</button><button type="button" class="mr-btn mr-btn-primary" onclick="window._eshGenerate('download',this)">⬇ Download PDF</button>`:''}
+        ${1?`<button type="button" class="mr-btn mr-btn-teal" onclick="window._eshGenerate('preview',this)">👁 Preview issue</button><button type="button" class="mr-btn mr-btn-primary" onclick="window._eshGenerate('download',this)">⬇ Download PDF</button>`:''}
       </div>
     </div>
     ${S.err?`<div class="mr-card" style="padding:.8rem 1rem;margin-bottom:.8rem;border-color:#dc2626"><b style="color:var(--text-1)">Couldn’t read the saved issue.</b> <span class="mr-muted">${_mrEsc(String(S.err.message||S.err))}${_mrEsc(_eshRuleHint(S.err))}</span></div>`:''}
     ${_eshMyArticleCard(I,A)}
-    ${ed?`<div class="esh-grid" style="margin-top:1rem"><div>${_eshArticlesCard(I,A)}${_eshQuotesCard(I)}</div><div>${_eshWritersCard(I,A)}${_eshSettingsCard(I)}</div></div>`:''}
+    ${1?`${ed?'':`<p class="mr-note" style="margin:1rem 0 -.4rem">👁 You can see the whole issue. Only the editors (Ryan, Bill, admins and staff) can change it — your own article is yours to edit.</p>`}<div class="esh-grid" style="margin-top:1rem"><div>${_eshArticlesCard(I,A)}${_eshQuotesCard(I)}</div><div>${_eshWritersCard(I,A)}${_eshSettingsCard(I)}</div></div>`:''}
   </div>`);
 }
 window.viewEshReport=viewEshReport;
@@ -61270,24 +61276,24 @@ function _eshArticleRow(a, I, opts){
   opts=opts||{}; const b=_eshBio(a.authorUid);
   return `<tr><td>${_eshAvatar(b.name?b:{name:a.authorName})}</td><td><div style="font-weight:700;color:var(--text-1)">${_mrEsc(a.heading||a.title||'(untitled)')}</div><div class="llr-sub"><span class="esh-kind">${_mrEsc(opts.kindLabel||_eshKindLabel(a.kind))}</span> ${_mrEsc(a.authorName||'')} · ${_eshWords(a.blocks)} words${(a.photos||[]).length?' · '+(a.photos||[]).length+' photo'+((a.photos||[]).length>1?'s':''):''}</div></td>
     <td>${_eshStatusChip(a)}${a.include===false?' <span class="mr-chip mr-chip-new">Left out</span>':''}</td>
-    <td style="white-space:nowrap">${opts.move?`<button type="button" class="mr-btn mr-btn-sm" aria-label="Move up" onclick="window._eshMove('${_mrEsc(a.id)}',-1)">↑</button><button type="button" class="mr-btn mr-btn-sm" aria-label="Move down" onclick="window._eshMove('${_mrEsc(a.id)}',1)">↓</button>`:''}<button type="button" class="mr-btn mr-btn-sm" onclick="window._eshEdit('${_mrEsc(a.id)}')">✏️ Edit</button></td></tr>`;
+    <td style="white-space:nowrap">${opts.move&&_eshIsEditor()?`<button type="button" class="mr-btn mr-btn-sm" aria-label="Move up" onclick="window._eshMove('${_mrEsc(a.id)}',-1)">↑</button><button type="button" class="mr-btn mr-btn-sm" aria-label="Move down" onclick="window._eshMove('${_mrEsc(a.id)}',1)">↓</button>`:''}${(_eshIsEditor()||(currentUser&&a.id===currentUser.uid))?`<button type="button" class="mr-btn mr-btn-sm" onclick="window._eshEdit('${_mrEsc(a.id)}')">✏️ Edit</button>`:`<button type="button" class="mr-btn mr-btn-sm" onclick="window._eshPreviewArticle('${_mrEsc(a.id)}',this)">👁 View</button>`}</td></tr>`;
 }
 function _eshArticlesCard(I,A){
   const cover=A[I.coverId]; const dog=Object.values(A).filter(a=>a.kind==='dogpound'); const rest=_eshOrdered(I,A);
   const coverOpts=Object.values(A).filter(a=>a.kind!=='dogpound').map(a=>`<option value="${_mrEsc(a.id)}" ${a.id===I.coverId?'selected':''}>${_mrEsc((a.heading||a.title||'(untitled)')+' — '+(a.authorName||''))}</option>`).join('');
   return `<div class="mr-card esh-card"><h2>🗞 What’s in the ${_mrEsc(_llrQLabel(I.id))} issue <span class="mr-muted" style="font-weight:600">${_mrEsc(_eshIssueLine(I))}</span></h2>
-    <div class="esh-row" style="margin-bottom:.6rem"><label class="mr-lbl" for="esh-cover" style="margin:0">Cover story</label><select id="esh-cover" class="mr-select" style="flex:1;min-width:200px" onchange="window._eshSet('coverId',this.value)"><option value="">— pick the lead article —</option>${coverOpts}</select></div>
+    <div class="esh-row" style="margin-bottom:.6rem"><label class="mr-lbl" for="esh-cover" style="margin:0">Cover story</label><select id="esh-cover" class="mr-select" style="flex:1;min-width:200px" ${_eshIsEditor()?'':'disabled'} onchange="window._eshSet('coverId',this.value)"><option value="">— pick the lead article —</option>${coverOpts}</select></div>
     <div class="llr-scroll"><table class="mr-table"><tbody>
       ${cover?_eshArticleRow(cover,I,{kindLabel:'Cover story'}):''}
       ${dog.map(a=>_eshArticleRow(a,I)).join('')}
       ${(I.listings||'none')!=='none'?`<tr><td></td><td><div style="font-weight:700;color:var(--text-1)">${I.listings==='new'?'New listings':'Current listings'+(I.includeUc?' + under contract':'')}</div><div class="llr-sub">From the deal cards (the 🏞️ Land Listing Report has the full list)</div></td><td><span class="mr-chip mr-chip-sent">Automatic</span></td><td></td></tr>`:''}
       ${I.includeSales!==false?`<tr><td></td><td><div style="font-weight:700;color:var(--text-1)">${_mrEsc(_llrOrdinal(_llrQRange(I.id).q))} Quarter Sales</div><div class="llr-sub">Closed (won) deals with a close date in the quarter — sold price, acres, “Planned for” (buyer’s use), advisor</div></td><td><span class="mr-chip mr-chip-sent">Automatic</span></td><td></td></tr>`:''}
       ${rest.map(a=>_eshArticleRow(a,I,{move:true})).join('')}
-      ${ESH_STD.filter(([k])=>!Object.values(A).some(a=>a.kind===k)).map(([k,hint])=>`<tr><td></td><td><div style="font-weight:700;color:var(--text-2)">${_mrEsc(ESH_DEFAULT_HEAD[k]||_eshKindLabel(k))}</div><div class="llr-sub">${_mrEsc(hint)}</div></td><td><span class="mr-chip mr-chip-new">Not started</span></td><td><button type="button" class="mr-btn mr-btn-sm" onclick="window._eshNew('${k}')">＋ Start</button></td></tr>`).join('')}
+      ${ESH_STD.filter(([k])=>!Object.values(A).some(a=>a.kind===k)).map(([k,hint])=>`<tr><td></td><td><div style="font-weight:700;color:var(--text-2)">${_mrEsc(ESH_DEFAULT_HEAD[k]||_eshKindLabel(k))}</div><div class="llr-sub">${_mrEsc(hint)}</div></td><td><span class="mr-chip mr-chip-new">Not started</span></td><td>${_eshIsEditor()?`<button type="button" class="mr-btn mr-btn-sm" onclick="window._eshNew('${k}')">＋ Start</button>`:''}</td></tr>`).join('')}
       ${(I.quotes||[]).length?`<tr><td></td><td><div style="font-weight:700;color:var(--text-1)">Cowboy Wisdom</div><div class="llr-sub">${(I.quotes||[]).length} quote${(I.quotes||[]).length>1?'s':''}</div></td><td><span class="mr-chip mr-chip-sent">Ready</span></td><td></td></tr>`:''}
       ${I.includeDir!==false?`<tr><td></td><td><div style="font-weight:700;color:var(--text-1)">Team Dirt Dog directory</div><div class="llr-sub">From the 👤 Bio tab, with photos</div></td><td><span class="mr-chip mr-chip-sent">Automatic</span></td><td></td></tr>`:''}
     </tbody></table></div>
-    <div class="esh-row" style="margin-top:.7rem"><label class="mr-lbl" for="esh-newkind" style="margin:0">Add</label><select id="esh-newkind" class="mr-select">${ESH_KINDS.filter(k=>k[0]!=='broker').map(([k,t])=>`<option value="${k}">${_mrEsc(t)}</option>`).join('')}</select><button type="button" class="mr-btn" onclick="window._eshNew(document.getElementById('esh-newkind').value)">＋ New article</button></div>
+    ${_eshIsEditor()?`<div class="esh-row" style="margin-top:.7rem"><label class="mr-lbl" for="esh-newkind" style="margin:0">Add</label><select id="esh-newkind" class="mr-select">${ESH_KINDS.filter(k=>k[0]!=='broker').map(([k,t])=>`<option value="${k}">${_mrEsc(t)}</option>`).join('')}</select><button type="button" class="mr-btn" onclick="window._eshNew(document.getElementById('esh-newkind').value)">＋ New article</button></div>`:''}
     <p class="mr-note" style="margin-top:.5rem">Advisor articles appear here as soon as the writer saves a draft. ↑ ↓ sets the printed order.</p></div>`;
 }
 function _eshHistoryCounts(q){
@@ -61295,7 +61301,32 @@ function _eshHistoryCounts(q){
   Object.entries(H).forEach(([k,v])=>{ const d=idx-_eshQIndex(k); if(d<1||d>4) return; (v.assignments||[]).forEach(x=>{ const c=(C[x.uid]=C[x.uid]||{n:0,last:''}); c.n++; if(!c.last||_eshQIndex(k)>_eshQIndex(c.last)) c.last=k; }); });
   return C;
 }
+/* ESHALL-20261130 — read-only cards for everyone who isn't an editor (they see the whole issue, change nothing) */
+function _eshWritersCardRO(I,A){
+  const C=_eshHistoryCounts(I.id); const L=(I.assignments||[]);
+  return `<div class="mr-card esh-card"><h2>✍️ Writers for this issue <span class="mr-muted" style="font-weight:600">${L.length} picked</span></h2>
+    <p class="mr-note" style="margin:-.2rem 0 .6rem">Each advisor writes for two issues a year.${I.dueDate?` Articles are due <b>${_mrEsc(typeof _mrFmtDateLong==='function'?_mrFmtDateLong(I.dueDate):I.dueDate)}</b>.`:''}</p>
+    ${L.length?`<div class="llr-scroll" style="max-height:420px;overflow:auto"><table class="mr-table"><thead><tr><th>Advisor</th><th>Last 4 issues</th><th>This issue</th></tr></thead><tbody>
+    ${L.map(x=>{ const b=_eshBio(x.uid); const nm=b.name||x.name||''; const c=C[x.uid]||{n:0}; return `<tr><td><div class="esh-row" style="flex-wrap:nowrap">${_eshAvatar(b.name?b:{name:nm})}<span style="color:var(--text-1);font-weight:600">${_mrEsc(nm)}</span></div></td><td><span style="font-weight:700;color:var(--text-1)">${c.n}</span></td><td>${A[x.uid]?_eshStatusChip(A[x.uid]):'<span class="mr-chip mr-chip-new">Not started</span>'}</td></tr>`; }).join('')}
+    </tbody></table></div>`:'<p class="mr-note">No writers picked yet.</p>'}</div>`;
+}
+function _eshSettingsCardRO(I){
+  const d=_eshDefaultIssue(I.id); const row=(k,v)=>`<tr><td class="mr-muted" style="white-space:nowrap">${_mrEsc(k)}</td><td style="color:var(--text-1);font-weight:600">${_mrEsc(v)}</td></tr>`;
+  return `<div class="mr-card esh-card" style="margin-top:1rem"><h2>⚙ Issue settings</h2><div class="llr-scroll"><table class="mr-table"><tbody>
+    ${row('Volume / issue','Volume '+(I.volume||d.volume)+', Issue '+(I.issue||d.issue))}
+    ${row('Cover side box',({toc:'Inside This Issue + Team Dirt Dog',team:'Team Dirt Dog only',none:'None — lead article full width'})[I.sidebar||'toc']||'')}
+    ${row(_llrOrdinal(_llrQRange(I.id).q)+' Quarter Sales',I.includeSales!==false?'Included':'Left out')}
+    ${row('Team directory',I.includeDir!==false?'Included':'Left out')}
+    ${row('Available listings',({none:'None — the Land Listing Report covers them','new':'New listings this quarter only',all:'All current listings'+(I.includeUc?' + under contract':'')})[I.listings||'none']||'')}
+  </tbody></table></div></div>`;
+}
+function _eshQuotesCardRO(I){
+  const Q=(I.quotes||[]).filter(q=>q&&String(q.q||'').trim());
+  return `<div class="mr-card esh-card" style="margin-top:1rem"><h2>🤠 Cowboy Wisdom <button type="button" class="mr-btn mr-btn-teal" style="margin-left:auto;font-size:.8rem" onclick="window._eshCwOpen()" title="Every quote from past issues">📚 Wisdom library <span class="esh-kind" id="esh-cw-n" style="margin-left:.2rem">${_eshS().cw?_eshS().cw.length:'…'}</span></button></h2>
+    ${Q.map(q=>`<div class="esh-cw-row" style="grid-template-columns:1fr"><div style="min-width:0"><div class="esh-cw-q">“${_mrEsc(String(q.q).replace(/^[“"]|[”"]$/g,''))}”</div>${q.by?`<div class="esh-cw-by">— ${_mrEsc(q.by)}</div>`:''}</div></div>`).join('')||'<p class="mr-note">No quotes picked for this issue yet.</p>'}</div>`;
+}
 function _eshWritersCard(I,A){
+  if(!_eshIsEditor()) return _eshWritersCardRO(I,A);   // ESHALL-20261130
   const S=_eshS(); const adv=_eshAdvisors(); const C=_eshHistoryCounts(I.id); const sel=new Set((S.pickDraft||I.assignments||[]).map(x=>x.uid)); const prev=_eshPrevQ(I.id);
   const asg=new Set((I.assignments||[]).map(x=>x.uid)); const sent=new Set((I.assignments||[]).filter(x=>x.taskId).map(x=>x.uid));
   const target=S.target||Math.max(1,Math.ceil(adv.length*2/4));
@@ -61316,6 +61347,7 @@ function _eshWritersCard(I,A){
     ${(_eshCfg().access||'owner')==='owner'||(_eshCfg().access)==='admins'?`<p class="mr-note" style="margin-top:.4rem">Writers can’t open this tab yet (access: ${_mrEsc(_eshCfg().access==='admins'?'admins only':'only you')}). Set ⚙ Access to <b>Writers</b> before sending tasks.</p>`:''}</div>`;
 }
 function _eshSettingsCard(I){
+  if(!_eshIsEditor()) return _eshSettingsCardRO(I);   // ESHALL-20261130
   const d=_eshDefaultIssue(I.id); const ck=(k,lbl,def)=>`<label style="display:flex;gap:.45rem;align-items:center;min-height:38px;cursor:pointer;color:var(--text-1);font-size:.85rem"><input type="checkbox" class="mr-check" ${(I[k]==null?def:I[k])?'checked':''} onchange="window._eshSet('${k}',this.checked)"> ${lbl}</label>`;
   return `<div class="mr-card esh-card" style="margin-top:1rem"><h2>⚙ Issue settings</h2>
     <div class="esh-row"><label class="mr-muted">Volume <input type="number" class="mr-input" style="width:80px" value="${_mrEsc(I.volume||d.volume)}" onchange="window._eshSet('volume',+this.value||${d.volume})"></label><label class="mr-muted">Issue <input type="number" class="mr-input" style="width:80px" value="${_mrEsc(I.issue||d.issue)}" onchange="window._eshSet('issue',+this.value||${d.issue})"></label></div>
@@ -61326,15 +61358,16 @@ function _eshSettingsCard(I){
 }
 function _eshQuotesCard(I){
   const Q=I.quotes||[];
-  if(_eshIsEditor() && !_eshS().cw && !_eshS().cwLoading){ _eshS().cwLoading=true; _eshCwLoad().then(L=>{ const el=document.getElementById('esh-cw-n'); if(el) el.textContent=String(L.length); }).catch(()=>{}).finally(()=>{ _eshS().cwLoading=false; }); }   // CWLIB-20261130 — seeds the library the first time
+  if(!_eshS().cw && !_eshS().cwLoading){ _eshS().cwLoading=true; _eshCwLoad().then(L=>{ const el=document.getElementById('esh-cw-n'); if(el) el.textContent=String(L.length); }).catch(()=>{}).finally(()=>{ _eshS().cwLoading=false; }); }   // CWLIB-20261130 — seeds the library the first time
+  if(!_eshIsEditor()) return _eshQuotesCardRO(I);   // ESHALL-20261130
   return `<div class="mr-card esh-card" style="margin-top:1rem"><h2>🤠 Cowboy Wisdom <button type="button" class="mr-btn mr-btn-teal" style="margin-left:auto;font-size:.8rem" onclick="window._eshCwOpen()" title="Every quote from past issues — search, reuse or add new">📚 Wisdom library <span class="esh-kind" id="esh-cw-n" style="margin-left:.2rem">${_eshS().cw?_eshS().cw.length:'…'}</span></button></h2>
     ${Q.map((q,i)=>`<div class="esh-quote"><input class="mr-input" aria-label="Quote ${i+1}" value="${_mrEsc(q.q||'')}" placeholder="Quote" onchange="window._eshQuote(${i},'q',this.value)"><input class="mr-input" aria-label="Said by" value="${_mrEsc(q.by||'')}" placeholder="Said by" onchange="window._eshQuote(${i},'by',this.value)"><button type="button" class="mr-x" aria-label="Remove quote ${i+1}" onclick="window._eshQuote(${i},null)">✕</button></div>`).join('')||'<p class="mr-note">No quotes yet — the page is left out until you add some.</p>'}
     <button type="button" class="mr-btn" style="margin-top:.3rem" onclick="window._eshQuote(${Q.length},'q','')">＋ Add a quote</button> <button type="button" class="mr-btn" style="margin-top:.3rem" onclick="window._eshCwOpen().then(()=>window._eshCwPick())">🎲 Pick from the library</button>
     <p class="mr-note" style="margin-top:.45rem">New quotes you type here are saved to the 📚 library too, with this issue under “Used”.</p></div>`;
 }
 window._eshS=_eshS;
-window._eshSet=async function(k,v){ try{ await _eshSaveIssue({[k]:v}); showToast('Saved','success',1400); if(k!=='volume'&&k!=='issue') viewEshReport(); }catch(e){ showToast('Could not save: '+e.message+_eshRuleHint(e),'error',8000); } };
-window._eshQuote=async function(i,k,v){ const I=_eshS().issues[_eshS().q]; const Q=(I.quotes||[]).slice(); if(k===null) Q.splice(i,1); else { Q[i]={...(Q[i]||{q:'',by:''}), [k]:String(v||'').trim()}; } try{ await _eshSaveIssue({quotes:Q}); if(k===null||i>=(I.quotes||[]).length-1) viewEshReport(); }catch(e){ showToast('Could not save: '+e.message+_eshRuleHint(e),'error',8000); } };
+window._eshSet=async function(k,v){ if(!_eshIsEditor()) return; try{ await _eshSaveIssue({[k]:v}); showToast('Saved','success',1400); if(k!=='volume'&&k!=='issue') viewEshReport(); }catch(e){ showToast('Could not save: '+e.message+_eshRuleHint(e),'error',8000); } };
+window._eshQuote=async function(i,k,v){ if(!_eshIsEditor()) return; const I=_eshS().issues[_eshS().q]; const Q=(I.quotes||[]).slice(); if(k===null) Q.splice(i,1); else { Q[i]={...(Q[i]||{q:'',by:''}), [k]:String(v||'').trim()}; } try{ await _eshSaveIssue({quotes:Q}); if(k===null||i>=(I.quotes||[]).length-1) viewEshReport(); }catch(e){ showToast('Could not save: '+e.message+_eshRuleHint(e),'error',8000); } };
 /* ---------- 🤠 Cowboy Wisdom library (CWLIB-20261130) ----------
    Ryan: "read all the old Eshenbaugh Reports … save the old ones in Terra, so we can reuse them in a repository or add new ones."
    Every quote printed in the Cowboy Wisdom section of the archived issues (Google Drive, 2Q 2009 → 3Q 2026) is seeded below.
@@ -61408,9 +61441,9 @@ function _eshCwRow(e){
     <div style="min-width:0"><div class="esh-cw-q">“${_mrEsc(String(e.q).replace(/^[“"]|[”"]$/g,''))}”</div>
       <div class="esh-cw-by">${e.by?'— '+_mrEsc(e.by):'<span class="mr-muted">no attribution</span>'}${e.note?` · <span class="mr-muted">${_mrEsc(e.note)}</span>`:''}</div>
       <div class="esh-cw-uses">${U.length?U.map(k=>`<span class="esh-kind" title="${_mrEsc(_llrQLabel(k))}">${_mrEsc(_eshCwShortQ(k))}</span>`).join(' '):'<span class="mr-muted" style="font-size:.74rem">Not printed yet</span>'}${e.src==='issue'||e.src==='terra'?' <span class="esh-kind" style="background:var(--brand-teal);color:#fff;border-color:transparent">Added in Terra</span>':''}</div></div>
-    <div class="esh-cw-act">${inIssue?'<span class="mr-chip mr-chip-sent">✓ In this issue</span>':`<button type="button" class="mr-btn mr-btn-teal" onclick="window._eshCwAdd('${e.id}',this)">＋ This issue</button>`}
-      <button type="button" class="mr-x" aria-label="Edit quote" title="Edit" onclick="window._eshCwEdit('${e.id}')">✏️</button>
-      <button type="button" class="mr-x" aria-label="Delete quote" title="Delete from the library" onclick="window._eshCwDel('${e.id}')">🗑</button></div></div>`;
+    <div class="esh-cw-act">${inIssue?'<span class="mr-chip mr-chip-sent">✓ In this issue</span>':(_eshIsEditor()?`<button type="button" class="mr-btn mr-btn-teal" onclick="window._eshCwAdd('${e.id}',this)">＋ This issue</button>`:'')}
+      ${_eshIsEditor()?`<button type="button" class="mr-x" aria-label="Edit quote" title="Edit" onclick="window._eshCwEdit('${e.id}')">✏️</button>
+      <button type="button" class="mr-x" aria-label="Delete quote" title="Delete from the library" onclick="window._eshCwDel('${e.id}')">🗑</button>`:''}</div></div>`;
 }
 function _eshCwRender(){
   const ov=document.getElementById('esh-cw-ov'); if(!ov) return; const S=_eshS(); const f=S.cwF||(S.cwF={}); const L=S.cw||[]; const R=_eshCwFiltered();
@@ -61421,14 +61454,14 @@ function _eshCwRender(){
   ov.querySelector('#esh-cw-shown').textContent=f.show==='pick'?`${R.length} picks — not printed in the last 2 years, least-used first`:`Showing ${R.length} of ${L.length}`;
 }
 window._eshCwOpen=async function(){
-  if(!_eshIsEditor()) return; const S=_eshS(); _eshInjectStyles();
+  const S=_eshS(); _eshInjectStyles();
   document.getElementById('esh-cw-ov')?.remove(); const ov=document.createElement('div'); ov.id='esh-cw-ov'; ov.className='mr-ov fixed inset-0 flex items-center justify-center';
   const f=S.cwF||(S.cwF={});
   const sel=(id,cur,opts,on)=>`<select id="${id}" class="mr-select" style="width:auto" onchange="${on}">${opts.map(([v,t])=>`<option value="${v}" ${cur===v?'selected':''}>${t}</option>`).join('')}</select>`;
   ov.innerHTML=`<div class="mr-modal" role="dialog" aria-modal="true" aria-label="Cowboy Wisdom library" style="width:min(900px,100%)">
     <div class="mr-modal-h"><h2>🤠 Cowboy Wisdom library</h2><span class="mr-muted" id="esh-cw-count" style="font-size:.8rem"></span><button type="button" class="mr-x" style="margin-left:auto" aria-label="Close" onclick="document.getElementById('esh-cw-ov').remove()">✕</button></div>
     <div class="mr-modal-b">
-      <div class="esh-cw-new">
+      <div class="esh-cw-new" ${_eshIsEditor()?'':'style="display:none"'}>
         <span class="mr-lbl" id="esh-cw-form-lbl">Add a new quote</span>
         <textarea id="esh-cw-q" class="mr-input" rows="2" style="width:100%;box-sizing:border-box;resize:vertical" placeholder="e.g. Never approach a bull from the front…"></textarea>
         <div class="esh-row" style="margin-top:.4rem"><input id="esh-cw-by" class="mr-input" style="flex:1;min-width:180px" placeholder="Said by (leave blank if unknown)">
@@ -61440,7 +61473,7 @@ window._eshCwOpen=async function(){
         <input id="esh-cw-term" class="mr-input" style="flex:1;min-width:200px" type="search" placeholder="🔎 Search words or who said it — horse, rodeo, John Wayne…" value="${_mrEsc(f.term||'')}" oninput="window._eshCwF('term',this.value)">
         ${sel('esh-cw-show',f.show||'all',[['all','All quotes'],['fresh','Not printed in the last 2 years'],['once','Printed once or never'],['dog','The Dirt Dog originals'],['terra','Added in Terra']],"window._eshCwF('show',this.value)")}
         ${sel('esh-cw-sort',f.sort||'new',[['new','Most recently printed'],['old','Oldest first'],['least','Least used'],['by','By who said it']],"window._eshCwF('sort',this.value)")}
-        <button type="button" class="mr-btn" onclick="window._eshCwPick()" title="Pick fresh quotes for this issue">🎲 Pick for me</button>
+        ${_eshIsEditor()?`<button type="button" class="mr-btn" onclick="window._eshCwPick()" title="Pick fresh quotes for this issue">🎲 Pick for me</button>`:''}
       </div>
       <div class="mr-muted" id="esh-cw-shown" style="font-size:.76rem;margin-bottom:.35rem"></div>
       <div id="esh-cw-list"><p class="mr-muted">Loading…</p></div>
@@ -61454,7 +61487,7 @@ window._eshCwOpen=async function(){
 };
 window._eshCwF=function(k,v){ const S=_eshS(); (S.cwF=S.cwF||{})[k]=v; if(k==='show'&&v!=='pick') S.cwPick=null; _eshCwRender(); };
 window._eshCwPick=function(){
-  const S=_eshS(); const L=S.cw||[]; const now=_eshQIndex(S.q); const I=S.issues[S.q]||{};
+  if(!_eshIsEditor()) return; const S=_eshS(); const L=S.cw||[]; const now=_eshQIndex(S.q); const I=S.issues[S.q]||{};
   const have=new Set((I.quotes||[]).map(x=>_eshCwNorm(x&&x.q)));
   const fresh=L.filter(e=>!have.has(_eshCwNorm(e.q))).filter(e=>{ const l=_eshCwLast(e); return l<0 || now-l>8; });
   const w=fresh.map(e=>({e, r:_eshCwSortUses(e.uses).length+Math.random()*1.5})).sort((a,b)=>a.r-b.r).slice(0,8).map(x=>x.e.id);
@@ -61462,7 +61495,7 @@ window._eshCwPick=function(){
   _eshCwRender();
 };
 window._eshCwAdd=async function(id,btn){
-  const S=_eshS(); const I=S.issues[S.q]; const e=(S.cw||[]).find(x=>x.id===id); if(!I||!e) return;
+  if(!_eshIsEditor()) return; const S=_eshS(); const I=S.issues[S.q]; const e=(S.cw||[]).find(x=>x.id===id); if(!I||!e) return;
   const Q=(I.quotes||[]).filter(x=>x&&String(x.q||'').trim());
   if(Q.some(x=>x.lib===id||_eshCwNorm(x.q)===_eshCwNorm(e.q))) return;
   const done=btn?elcBusy(btn,'Adding…'):()=>{};
@@ -61473,7 +61506,7 @@ window._eshCwAdd=async function(id,btn){
   }catch(err){ showToast('Could not add: '+err.message+_eshRuleHint(err),'error',8000); } finally{ done(); }
 };
 window._eshCwSave=async function(btn){
-  const S=_eshS(); const q=String(document.getElementById('esh-cw-q')?.value||'').trim().replace(/^[“"]+|[”"]+$/g,''); const by=String(document.getElementById('esh-cw-by')?.value||'').trim();
+  if(!_eshIsEditor()) return; const S=_eshS(); const q=String(document.getElementById('esh-cw-q')?.value||'').trim().replace(/^[“"]+|[”"]+$/g,''); const by=String(document.getElementById('esh-cw-by')?.value||'').trim();
   if(!q){ elcAlert('Type the quote first.'); return; }
   const editId=S.cwEdit; const also=!editId && document.getElementById('esh-cw-also')?.checked;
   if(!editId){ const dup=_eshCwFind(S.cw||[],q); if(dup){ showToast('That one is already in the library'+((dup.uses||[]).length?' — printed '+_eshCwSortUses(dup.uses).map(_eshCwShortQ).join(', '):''),'info',5000); S.cwF={...(S.cwF||{}), term:q.slice(0,30), show:'all'}; const t=document.getElementById('esh-cw-term'); if(t) t.value=S.cwF.term; _eshCwRender(); return; } }
@@ -61491,7 +61524,7 @@ window._eshCwSave=async function(btn){
   }catch(err){ showToast('Could not save: '+err.message+_eshRuleHint(err),'error',8000); } finally{ done(); }
 };
 window._eshCwEdit=function(id){
-  const S=_eshS(); const e=(S.cw||[]).find(x=>x.id===id); if(!e) return; S.cwEdit=id;
+  if(!_eshIsEditor()) return; const S=_eshS(); const e=(S.cw||[]).find(x=>x.id===id); if(!e) return; S.cwEdit=id;
   const q=document.getElementById('esh-cw-q'), b=document.getElementById('esh-cw-by'); q.value=e.q; b.value=e.by||'';
   document.getElementById('esh-cw-form-lbl').textContent='Edit quote'; document.getElementById('esh-cw-save').textContent='💾 Save changes';
   document.getElementById('esh-cw-cancel').style.display=''; document.getElementById('esh-cw-also').closest('label').style.display='none';
@@ -61503,7 +61536,7 @@ window._eshCwEditCancel=function(){
   document.getElementById('esh-cw-cancel').style.display='none'; document.getElementById('esh-cw-also').closest('label').style.display='';
 };
 window._eshCwDel=async function(id){
-  const S=_eshS(); const e=(S.cw||[]).find(x=>x.id===id); if(!e) return; const U=_eshCwSortUses(e.uses);
+  if(!_eshIsEditor()) return; const S=_eshS(); const e=(S.cw||[]).find(x=>x.id===id); if(!e) return; const U=_eshCwSortUses(e.uses);
   const ok=await elcConfirm(`Delete this quote from the Cowboy Wisdom library?\n\n“${e.q}”${U.length?`\n\nIt was printed in ${U.map(_eshCwShortQ).join(', ')} — those issues aren’t changed.`:''}`,{title:'Delete quote?',okLabel:'Delete',danger:true}); if(!ok) return;
   let removed=null;
   try{ await _eshCwMutate(L=>{ const i=L.findIndex(x=>x.id===id); if(i>=0) removed=L.splice(i,1)[0]; return L; }); _eshCwRender();
@@ -61512,9 +61545,9 @@ window._eshCwDel=async function(id){
   }catch(err){ showToast('Could not delete: '+err.message+_eshRuleHint(err),'error',8000); }
 };
 
-window._eshPick=function(uid,on){ const S=_eshS(); const I=S.issues[S.q]; const cur=(S.pickDraft||I.assignments||[]).slice(); const i=cur.findIndex(x=>x.uid===uid); if(on&&i<0){ const b=_eshBio(uid); cur.push({uid, name:b.name||'', email:b.email||''}); } if(!on&&i>=0) cur.splice(i,1); S.pickDraft=cur; };
+window._eshPick=function(uid,on){ if(!_eshIsEditor()) return; const S=_eshS(); const I=S.issues[S.q]; const cur=(S.pickDraft||I.assignments||[]).slice(); const i=cur.findIndex(x=>x.uid===uid); if(on&&i<0){ const b=_eshBio(uid); cur.push({uid, name:b.name||'', email:b.email||''}); } if(!on&&i>=0) cur.splice(i,1); S.pickDraft=cur; };
 window._eshSuggest=function(){
-  const S=_eshS(); const I=S.issues[S.q]; const C=_eshHistoryCounts(I.id); const prev=_eshPrevQ(I.id); const n=S.target||Math.max(1,Math.ceil(_eshAdvisors().length*2/4));
+  if(!_eshIsEditor()) return; const S=_eshS(); const I=S.issues[S.q]; const C=_eshHistoryCounts(I.id); const prev=_eshPrevQ(I.id); const n=S.target||Math.max(1,Math.ceil(_eshAdvisors().length*2/4));
   const cand=_eshAdvisors().map(b=>({b, c:C[b.uid]||{n:0,last:''}})).filter(x=>x.c.n<2 && x.c.last!==prev)
     .sort((x,y)=>x.c.n-y.c.n || (x.c.last?_eshQIndex(x.c.last):0)-(y.c.last?_eshQIndex(y.c.last):0) || x.b.name.localeCompare(y.b.name));
   const keep=(I.assignments||[]).filter(x=>x.taskId);   // never un-pick someone who already got the task
@@ -61522,7 +61555,7 @@ window._eshSuggest=function(){
   S.pickDraft=picks; viewEshReport(); showToast(picks.length+' writer'+(picks.length===1?'':'s')+' suggested — Save to keep them','info',4000);
 };
 window._eshSaveWriters=async function(send, btn){
-  const S=_eshS(); const I=S.issues[S.q]; const due=document.getElementById('esh-due')?.value||I.dueDate||'';
+  if(!_eshIsEditor()) return; const S=_eshS(); const I=S.issues[S.q]; const due=document.getElementById('esh-due')?.value||I.dueDate||'';
   const picks=(S.pickDraft||I.assignments||[]).map(x=>({...((I.assignments||[]).find(y=>y.uid===x.uid)||{}), ...x}));
   const acc=_eshCfg().access||'owner';
   if(send && (acc==='owner'||acc==='admins')){ const ok=await elcConfirm('Writers can’t open the Eshenbaugh Report tab yet, so the task would point them to a tab they can’t see. Switch ⚙ Access to “Writers” (you, admins and this issue’s writers) and send?',{title:'Open the tab to the writers?',okLabel:'Open to writers & send'}); if(!ok) return; }
@@ -61542,14 +61575,14 @@ window._eshSaveWriters=async function(send, btn){
     }
     picks.forEach(p=>{ if(!p.assignedAt) p.assignedAt=Date.now(); p.dueDate=due; });
     await _eshSaveIssue({assignments:picks, dueDate:due});
-    await _eshSaveSettings({writers:[...new Set(picks.map(p=>p.uid))]});
+    await _eshSaveSettings({writers:[...new Set(picks.map(p=>p.uid))]}).catch(e=>console.warn('[esh] writers list in eos/settings not saved (admin-write; the issue keeps the writers)',e));   // ESHALL-20261130
     S.pickDraft=null; showToast(send?(n?n+' writer task'+(n===1?'':'s')+' sent':'Saved — everyone already had the task'):'Writers saved','success'); try{ renderShell(); }catch(_){}
     viewEshReport();
   }catch(e){ console.error('[esh] writers',e); showToast('Could not save: '+e.message+_eshRuleHint(e),'error',8000); }
   finally{ done(); }
 };
-window._eshMove=async function(id,dir){ const S=_eshS(); const I=S.issues[S.q]; const L=_eshOrdered(I,S.arts[S.q]).map(a=>a.id); const i=L.indexOf(id), j=i+dir; if(i<0||j<0||j>=L.length) return; [L[i],L[j]]=[L[j],L[i]]; try{ await _eshSaveIssue({order:L}); viewEshReport(); }catch(e){ showToast('Could not save: '+e.message+_eshRuleHint(e),'error',8000); } };
-window._eshNew=function(kind){ const id=kind+'_'+Date.now().toString(36); const S=_eshS(); const b=_eshBio(currentUser.uid);
+window._eshMove=async function(id,dir){ if(!_eshIsEditor()) return; const S=_eshS(); const I=S.issues[S.q]; const L=_eshOrdered(I,S.arts[S.q]).map(a=>a.id); const i=L.indexOf(id), j=i+dir; if(i<0||j<0||j>=L.length) return; [L[i],L[j]]=[L[j],L[i]]; try{ await _eshSaveIssue({order:L}); viewEshReport(); }catch(e){ showToast('Could not save: '+e.message+_eshRuleHint(e),'error',8000); } };
+window._eshNew=function(kind){ if(!_eshIsEditor()) return; const id=kind+'_'+Date.now().toString(36); const S=_eshS(); const b=_eshBio(currentUser.uid);
   const heading=ESH_DEFAULT_HEAD[kind]||'';
   S.arts[S.q][id]={id, kind, heading, title:'', authorUid:currentUser.uid, authorName:b.name||currentUser.name||'', authorEmail:currentUser.email||'', blocks:[], photos:[], status:'draft', _new:true};
   window._eshEdit(id); };
@@ -61558,7 +61591,7 @@ window._eshAccess=function(){
   document.getElementById('esh-acc-ov')?.remove(); const ov=document.createElement('div'); ov.id='esh-acc-ov'; ov.className='mr-ov fixed inset-0 flex items-center justify-center';
   const opt=(v,t,s)=>`<label class="mr-sec" style="display:flex;gap:.6rem;align-items:flex-start;cursor:pointer"><input type="radio" name="esh-acc" value="${v}" ${a===v?'checked':''} style="margin-top:.2rem;width:18px;height:18px;accent-color:var(--brand-teal)"><span><b style="color:var(--text-1)">${t}</b><br><span class="mr-muted">${s}</span></span></label>`;
   ov.innerHTML=`<div class="mr-modal" role="dialog" aria-modal="true" aria-label="Who can see the Eshenbaugh Report" style="width:min(500px,100%)"><div class="mr-modal-h"><h2>Who can see this tab?</h2><button type="button" class="mr-x" style="margin-left:auto" aria-label="Close" onclick="document.getElementById('esh-acc-ov').remove()">✕</button></div>
-    <div class="mr-modal-b">${opt('owner','Only me','Hidden from everyone else (testing).')}${opt('writers','Writers','You, admins and the advisors writing for this issue (they only see their own article).')}${opt('admins','Admins','Admins and staff build the issue; advisors don’t see the tab.')}${opt('all','All users','Everyone sees the tab; advisors only see their own article.')}</div>
+    <div class="mr-modal-b">${opt('owner','Only me','Hidden from everyone else (testing).')}${opt('writers','Writers','You, admins and the advisors writing for this issue. Writers see the whole issue and edit only their own article.')}${opt('admins','Admins','Admins and staff build the issue; advisors don’t see the tab.')}${opt('all','All users','Everyone sees the whole issue. Only editors (you, Bill, admins, staff) change it; each writer edits their own article.')}</div>
     <div class="mr-modal-f"><button type="button" class="mr-btn" onclick="document.getElementById('esh-acc-ov').remove()">Cancel</button><button type="button" class="mr-btn mr-btn-teal" style="margin-left:auto" onclick="window._eshAccessSave(this)">Save</button></div></div>`;
   ov.addEventListener('click',e=>{ if(e.target===ov) ov.remove(); }); document.body.appendChild(ov);
 };
@@ -62724,7 +62757,7 @@ function _mkRender(){
     <div class="mk-card-b mk-note">Headline: <em>${_mkEsc(ov.title||'— not written —')}</em>${P.preparedBy?' · Prepared by '+_mkEsc(P.preparedBy):''}${P.updatedAt?' · last edited '+new Date(P.updatedAt).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})+(P.updatedByName?' by '+_mkEsc(P.updatedByName):''):''}</div>${_mkResiAutoLine(P)}</div>`;   /* RESIAUTO-20261022 */
   const gens=(P.generated||[]).slice(-6).reverse();
   const log=gens.length?`<div class="mk-card"><div class="mk-card-h"><h2>Recently generated</h2></div><div class="mk-card-b mk-note">${gens.map(g=>`<div>${new Date(g.at).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})} · ${_mkEsc(g.byName||'')} · ${g.variant==='quick'?'Quick Read':'Full report'} · ${_mkEsc((g.markets||[]).join(', '))} · ${_mkEsc((g.assets||[]).join(', '))}${g.residential?', residential':''} · ${g.pages} pages</div>`).join('')}</div></div>`:'';
-  setContent(`<div class="mk-wrap">${head}${gen}${_mkCanEdit()?data:''}${log}<p class="mk-note">Reports open in a new tab as a PDF (save or print from there). Nothing is emailed or filed automatically. Internal ELC report — not for distribution outside the firm.</p></div>`);
+  setContent(`<div class="mk-wrap">${head}${gen}${_mkHousingCard()}${_mkCanEdit()?data:''}${log}<p class="mk-note">Reports open in a new tab as a PDF (save or print from there). Nothing is emailed or filed automatically. Internal ELC report — not for distribution outside the firm.</p></div>`);
 }
 /* ---------- MKTQTASK-20261016 — quarterly "upload the CoStar reports" task for Pat ----------
    On the first day of each calendar quarter Terra gives Pat one task to load the
@@ -62856,7 +62889,7 @@ window._mkEditMarket=function(m, focus){
     <div class="mk-grid">${_mkF('mk-m-jobs','Fastest-growing job sectors line',M.jobSectors,{full:true,ta:true,rows:2,ph:'Fastest-growing job sectors (12-mo): Education and Health Services (2.32%, 260K), …'})}</div>
     <div class="mk-sec">Quick Read — where to point clients (3 items)</div>
     ${_mkRows('mk-m-quick',[{label:'Label',ph:'RETAIL',w:'22%'},{label:'One or two sentences',ph:'Pads and outparcels in Pasco, SE Hillsborough, Hernando. Grocers and big boxes are building.',ta:true}],M.quick?M.quick.map(q=>[q.label,q.text]):[],{addLabel:'Add item'})}
-    <div class="mk-sec" id="mk-m-resi">Residential — permits, resale, communities and lots</div>${_mkResiDraftPanel(P,m)}
+    <div class="mk-sec" id="mk-m-resi">Residential — permits, resale, communities and lots</div>${_mkHousingPanel(P,m)}${_mkResiDraftPanel(P,m)}
     <div class="mk-grid">${_mkSigSelect('mk-r-sig',r.signal)}${_mkF('mk-r-note','Scorecard note',r.signalNote,{ph:'9,480 SF permits YTD (-0.7%)'})}${_mkF('mk-r-ytd','SF permits YTD',r.permitsYtd,{ph:'9,480'})}${_mkF('mk-r-yoy','YTD YoY',r.permitsYoy,{ph:'-0.7%'})}${_mkF('mk-r-prior','Prior-year same period',r.permitsPrior,{ph:'9,551'})}${_mkF('mk-r-lm','Latest month permits',r.latestMonth,{ph:'1,282'})}${_mkF('mk-r-lmyoy','Latest month YoY',r.latestMonthYoy,{ph:'-3.2%'})}${_mkF('mk-r-bym','Permits by month this year (comma-separated)',_mkCsv(r.permitsByMonth),{ph:'1110, 1140, 1175, …'})}
       ${_mkF('mk-r-pnote','Permits note',r.permitsNote,{ta:true,rows:3,full:true})}</div>
     <div class="mk-lbl">Resale, single-family (by county)</div>
@@ -63040,6 +63073,7 @@ window._mkAiFiveClick=async function(btn){
   const P=_mkDoc(); const done=elcBusy(btn,'Drafting…'); const cfg=_mkConfig(P);
   try{ const rows=[]; cfg.markets.forEach(m=>cfg.assets.forEach(a=>{ const u=_mkUse(P,m.id,a.id); if(u&&(u.signal||u.stats)) rows.push({market:m.name,use:a.name,signal:u.signal,summary:_mkUseSummary(u,a),read:(u.read||'').slice(0,500),land:(u.land||'').slice(0,400)}); }));
     cfg.markets.forEach(m=>{ const M=_mkMarket(P,m.id); if(M.residential&&M.residential.permitsYtd) rows.push({market:m.name,use:'Residential',signal:M.residential.signal,summary:_mkResiSummary(M)}); });
+    cfg.markets.forEach(m=>{ const H=_mkHousing(P,m.id); const p=H&&H.permits; if(p&&p.ytd) rows.push({market:m.name,use:'New housing & apartments (Census permits, Zillow)',summary:'Permits '+(p.months||[])[0]+'-'+p.through+': all units '+_mkHn(p.ytd.tot)+' ('+((p.ytdYoy||{}).tot||'')+' YoY), single-family '+_mkHn(p.ytd.sf)+' ('+((p.ytdYoy||{}).sf||'')+'), 5+ unit apartments '+_mkHn(p.ytd.mf)+' ('+((p.ytdYoy||{}).mf||'')+')'+(H.rent?'; apartment rent '+_mkHusd(H.rent.value)+' ('+H.rent.yoy+' YoY, '+H.rent.label+')':'')+(H.newCon?'; new-home sales '+_mkHn(H.newCon.sales)+' ('+H.newCon.salesYoy+' YoY, '+H.newCon.label+')':'')}); });   // HOUSEAPT-20261130
     const txt=await leadAI(MKT_AI_SYS+' Keys: "title" (one sentence headline for the dashboard page, max 22 words), "quickTitle" (bold half of a two-part headline, max 7 words), "quickSub" (italic second half, max 7 words), "fiveThings": array of exactly 5 objects {"title" (max 14 words), "body" (3-4 sentences citing the figures), "short" (max 9 words), "shortSub" (max 12 words)}. Order the five by what matters most to a land broker this quarter.', 'Quarter: '+(P.label||P.id)+'\nMarket/use data:\n'+JSON.stringify(rows)+(P.residential&&P.residential.read?'\nResidential read: '+P.residential.read:''), 2600);
     const j=_leadAIParseJSON(txt); const set=(id,v)=>{ const el=document.getElementById(id); if(el&&v) el.value=v; };
     set('mk-o-title',j.title); set('mk-o-qt',j.quickTitle); set('mk-o-qs',j.quickSub); (j.fiveThings||[]).slice(0,5).forEach((f,i)=>{ set('mk-f-title-'+i,f.title); set('mk-f-body-'+i,f.body); set('mk-f-short-'+i,f.short); set('mk-f-ssub-'+i,f.shortSub); });
@@ -63334,21 +63368,24 @@ function _mkHasResi(P,m){ const r=(_mkMarket(P,m).residential)||{}; return !!(r.
 function _mkPlan(P, sel){
   const cfg=_mkConfig(P); const mk0=cfg.markets.map(m=>m.id).filter(id=>sel.markets.includes(id)); const as=cfg.assets.map(a=>a.id).filter(id=>sel.assets.includes(id));
   const resiMk=sel.residential?mk0.filter(m=>_mkHasResi(P,m)):[]; const resi=resiMk.length>0;
+  const haMk=sel.residential?mk0.filter(m=>_mkHasHousing(P,m)):[];   // HOUSEAPT-20261130
   const pages=[]; const cells=[]; mk0.forEach(m=>as.forEach(a=>{ if(_mkHasUsePage(P,m,a)) cells.push([m,a]); }));
-  const mk=mk0.filter(m=>cells.some(c=>c[0]===m)||resiMk.includes(m));   // MKTALL-20261016: a market with no data this quarter (e.g. Orlando before its CoStar PDFs are imported) is left out of the report
-  const plan={pages, markets:mk, assets:as, residential:resi, resiMarkets:resiMk, cells, variant:sel.variant||'full'};
+  const mk=mk0.filter(m=>cells.some(c=>c[0]===m)||resiMk.includes(m)||(sel.variant!=='quick'&&haMk.includes(m)));   // MKTALL-20261016: a market with no data this quarter (e.g. Orlando before its CoStar PDFs are imported) is left out of the report
+  const plan={pages, markets:mk, assets:as, residential:resi, resiMarkets:resiMk, housingMarkets:haMk, cells, variant:sel.variant||'full'};
+  if(plan.variant==='monthly'){ if(haMk.length) pages.push({t:'houseapt',monthly:true}); pages.forEach((p,i)=>p.n=i+1); return plan; }   // HOUSEAPT-20261130
   if(plan.variant==='quick'){ if(cells.length||resi){ pages.push({t:'quick1'}); for(let i=0;i<mk.length;i+=3) pages.push({t:'quick2',ms:mk.slice(i,i+3)}); }   /* MKTIMPFIX-20261022 */ pages.forEach((p,i)=>p.n=i+1); return plan; }
-  if(!cells.length && !resi) return plan;
+  if(!cells.length && !resi && !haMk.length) return plan;   // HOUSEAPT-20261130
   pages.push({t:'cover'}); pages.push({t:'contents'});
   const nCells=cells.length+(resi?resiMk.length:0); if(nCells>=2) pages.push({t:'dash'});
   const marketMode = as.length>=2 || resi;
   mk.forEach(m=>{ const mu=cells.filter(c=>c[0]===m); const hasR=resiMk.includes(m); if(!mu.length && !hasR) return; if(marketMode && (mu.length>=2 || (mu.length>=1 && hasR))) pages.push({t:'snap',m}); mu.forEach(c=>pages.push({t:'use',m,a:c[1]})); });
   if(resi){ pages.push({t:'resi'}); for(let i=0;i<resiMk.length;i+=3) pages.push({t:'resid',ms:resiMk.slice(i,i+3)}); }
+  if(haMk.length) pages.push({t:'houseapt'});   // HOUSEAPT-20261130
   pages.push({t:'appx'});
   pages.forEach((p,i)=>p.n=i+1);
   return plan;
 }
-function _mkPlanDescribe(plan){ const P=_mkDoc(); const n=t=>plan.pages.filter(p=>p.t===t).length; const parts=[]; if(n('snap')) parts.push(n('snap')+' market snapshot'+(n('snap')>1?'s':'')); if(n('use')) parts.push(n('use')+' use page'+(n('use')>1?'s':'')); if(n('resi')) parts.push('residential'); if(n('dash')) parts.push('dashboard'); return parts.join(', ')||'cover + appendix'; }
+function _mkPlanDescribe(plan){ const P=_mkDoc(); const n=t=>plan.pages.filter(p=>p.t===t).length; const parts=[]; if(n('snap')) parts.push(n('snap')+' market snapshot'+(n('snap')>1?'s':'')); if(n('use')) parts.push(n('use')+' use page'+(n('use')>1?'s':'')); if(n('resi')) parts.push('residential'); if(n('houseapt')) parts.push('housing & apartments'); if(n('dash')) parts.push('dashboard'); return parts.join(', ')||'cover + appendix'; }
 
 /* ---------- PDF: libs, fonts, images ---------- */
 function _mkLoadScript(src){ return new Promise((res,rej)=>{ if(document.querySelector('script[src="'+src+'"]')) return res(); const s=document.createElement('script'); s.src=src; s.onload=res; s.onerror=()=>rej(new Error('Could not load '+src)); document.head.appendChild(s); }); }
@@ -63495,6 +63532,7 @@ function _mkContentsEntries(P,plan){
     else if(p.t==='use'){ const snap=plan.pages.find(q=>q.t==='snap'&&q.m===p.m); if(!snap){ const first=(byM[p.m]||[])[0]; if(first===p){ const us=byM[p.m]; if(us.length===1) E.push({n:p.n,b:_mkMarket(P,p.m).name,r:' '+_mkUseTitle(P,p.a).toLowerCase()+' land demand'}); else E.push({n:p.n,b:_mkMarket(P,p.m).name,r:' land demand by use',sub:us.map(u=>_mkUseTitle(P,u.a)+' '+u.n).join(' · ')}); } } }
     else if(p.t==='resi') E.push({n:p.n,b:'Residential',r:' regional read: permits, resale, builders and lots'});
     else if(p.t==='resid'){ if(!E.some(e=>e.resid)) E.push({n:p.n,b:'',r:'Residential market detail by county',resid:true}); }
+    else if(p.t==='houseapt') E.push({n:p.n,b:'New housing and apartments',r:': permits by type, apartment rents, new-home sales and listings'});   // HOUSEAPT-20261130
     else if(p.t==='appx') E.push({n:p.n,b:'Appendix',r:': sources, definitions and how this report is built'}); });
   return E;
 }
@@ -63672,15 +63710,16 @@ function _mkPgQuick2(R,P,plan,ms){
 async function _mkBuild(P, sel){
   const plan=_mkPlan(P,sel); if(!plan.pages.length) throw new Error('Nothing to print — pick at least one market and one use with data.');
   await _mkLoadLibs(); const {jsPDF}=window.jspdf; const doc=new jsPDF({orientation:'landscape',unit:'pt',format:'letter',compress:true});
-  const quick=plan.variant==='quick';
-  doc.setProperties({title:'Eshenbaugh Market Report · '+(P.short||P.id)+(quick?' · Quick Read':''), author:'Eshenbaugh Land Company', subject:'Land demand intelligence for ELC advisors', creator:'Terra'});
-  const F=await _mkFonts(doc); const R=_mkR(doc,F,P); R.quick=quick; R.totalPages=plan.pages.length;
+  const monthly=plan.variant==='monthly';   // HOUSEAPT-20261130 — one-page monthly housing & apartments update
+  const quick=plan.variant==='quick'||monthly;
+  doc.setProperties({title:'Eshenbaugh Market Report · '+(P.short||P.id)+(monthly?' · Housing & Apartments Monthly':(quick?' · Quick Read':'')), author:'Eshenbaugh Land Company', subject:'Land demand intelligence for ELC advisors', creator:'Terra'});
+  const F=await _mkFonts(doc); const R=_mkR(doc,F,P); R.quick=quick; R.totalPages=plan.pages.length; if(monthly) R.footerSuffix='Housing & Apartments Monthly';
   const [logoDark,logoLight,cover]=await Promise.all([_mkImg('proposals/assets/logo-dark.png',{png:true,maxPx:900}),_mkImg('proposals/assets/logo-light.png',{png:true,maxPx:900}),quick?null:_mkImg(P.coverPhotoUrl,{maxPx:2000,q:0.8})]);
   R.logoDark=logoDark; R.logoLight=logoLight; R.cover=cover; R.marketPhotos={};
   if(!quick){ await Promise.all(plan.markets.map(async m=>{ const u=_mkMarket(P,m).photoUrl; if(u) R.marketPhotos[m]=await _mkImg(u,{maxPx:1800,q:0.8}); })); const firstPhoto=plan.markets.map(m=>_mkMarket(P,m).photoUrl).find(Boolean)||P.coverPhotoUrl; R.contentsPhoto=firstPhoto?await _mkImg(firstPhoto,{maxPx:1200,q:0.8}):null; }
   R.started=false; R.page=0;
   for(const pg of plan.pages){ R.pageNo=pg.n;
-    if(pg.t==='cover') _mkPgCover(R,P,plan); else if(pg.t==='contents') _mkPgContents(R,P,plan); else if(pg.t==='dash') _mkPgDash(R,P,plan); else if(pg.t==='snap') _mkPgSnap(R,P,plan,pg.m); else if(pg.t==='use') _mkPgUse(R,P,plan,pg.m,pg.a); else if(pg.t==='resi') _mkPgResi(R,P,plan); else if(pg.t==='resid') _mkPgResiDetail(R,P,plan,pg.ms); else if(pg.t==='appx') _mkPgAppendix(R,P,plan); else if(pg.t==='quick1') _mkPgQuick1(R,P,plan); else if(pg.t==='quick2') _mkPgQuick2(R,P,plan,pg.ms);
+    if(pg.t==='cover') _mkPgCover(R,P,plan); else if(pg.t==='contents') _mkPgContents(R,P,plan); else if(pg.t==='dash') _mkPgDash(R,P,plan); else if(pg.t==='snap') _mkPgSnap(R,P,plan,pg.m); else if(pg.t==='use') _mkPgUse(R,P,plan,pg.m,pg.a); else if(pg.t==='resi') _mkPgResi(R,P,plan); else if(pg.t==='resid') _mkPgResiDetail(R,P,plan,pg.ms); else if(pg.t==='appx') _mkPgAppendix(R,P,plan); else if(pg.t==='quick1') _mkPgQuick1(R,P,plan); else if(pg.t==='quick2') _mkPgQuick2(R,P,plan,pg.ms); else if(pg.t==='houseapt') _mkPgHouseApt(R,P,plan,pg);
     await new Promise(r=>setTimeout(r,0)); }
   doc.__mkPlan=plan; return doc;
 }
@@ -63695,6 +63734,122 @@ window._mkGenerate=async function(btn,variant){
   finally{ done(); }
 };
 window._mkBuild=_mkBuild; window._mkPlan=_mkPlan;
+/* ---------- HOUSEAPT-20261130 — new housing + apartment markets (official data, elc-resi-worker) ----------
+   Ryan (2026-11-30): the CoStar reports we update carry no residential data. Add local permit data and the
+   metrics that matter for new housing and apartment markets: monthly (latest month) and quarterly (quarter
+   roll-up). elc-resi-worker writes resiAutoJson.markets[id].housing on the 1st and 15th of each month:
+     permits  — Census BPS county monthly files: single-family, 2-4 units, 5+ units (apartments), all units;
+                latest month, quarter, YTD (each vs the year before), trailing 12 months, 5+ buildings, counties
+     rent     — Zillow ZORI multifamily rent index (metro), YoY / MoM, 12-month series
+     newCon   — Zillow new-construction sales count + median sale price (metro), month and quarter
+     listings — Realtor.com metro inventory (active / new listings, median list price, days on market, price cuts)
+   Official series, shown as published (read-only). Printed on a "New housing and apartments" page in the full
+   report (with Residential ticked) and as a one-page monthly update. */
+function _mkHousing(P,m){ const A=_mkResiAuto(P); return (A&&A.markets&&A.markets[m]&&A.markets[m].housing)||null; }
+function _mkHasHousing(P,m){ const H=_mkHousing(P,m); return !!(H&&((H.permits&&H.permits.ytd)||H.rent||H.newCon)); }
+function _mkHn(n){ return n==null||n===''||!isFinite(n)?'—':Math.round(n).toLocaleString('en-US'); }
+function _mkHusd(n){ return n==null||!isFinite(n)?'—':'$'+Math.round(n).toLocaleString('en-US'); }
+function _mkHp(s){ return s?String(s):'—'; }
+function _mkHThrough(P){ const A=_mkResiAuto(P); if(!A) return ''; if(A.housingThrough) return A.housingThrough; const x=Object.values(A.markets||{}).map(v=>v&&v.housing&&v.housing.permits).find(p=>p&&p.through); return x?x.through:''; }
+// Newest quarter doc that carries housing data (the worker writes a doc before ➕ New quarter is used, so it may not be listed)
+function _mkLatestHousingDoc(){ const st=window._mkState; const ids=Object.keys(st.docs||{}).filter(id=>/^\d{4}-Q[1-4]$/.test(id)&&st.docs[id]&&st.docs[id].resiAutoJson).sort().reverse();
+  for(const id of ids){ const P=st.docs[id]; const A=_mkResiAuto(P); if(A&&Object.values(A.markets||{}).some(x=>x&&x.housing&&x.housing.permits&&x.housing.permits.ytd)) return P; } return null; }
+const MK_H_SOURCES=['U.S. Census Bureau, Building Permits Survey, county monthly files (units authorized; 5+ units = apartment buildings)','Zillow Observed Rent Index (ZORI), multifamily, metro','Zillow new-construction sales count and median sale price, metro','Realtor.com Research, metro inventory core metrics'];
+// rows for the tables (screen + PDF)
+function _mkHRowsMonth(P,ms){ return ms.map(m=>{ const H=_mkHousing(P,m)||{}; const p=H.permits||{}, L=p.latest||{}, Y=p.latestYoy||{}, r=H.rent||{}, n=H.newCon||{}, l=H.listings||{};
+  return [_mkMarket(P,m).name,_mkHn(L.tot),_mkHp(Y.tot),_mkHn(L.sf),_mkHp(Y.sf),_mkHn(L.mf),_mkHp(Y.mf),_mkHusd(r.value),_mkHp(r.yoy),_mkHn(n.sales),_mkHp(n.salesYoy),_mkHusd(n.price),_mkHp(n.priceYoy),_mkHn(l.active),_mkHp(l.activeYoy),l.dom==null?'—':Math.round(l.dom)+'']; }); }
+function _mkHRowsQuarter(P,ms){ return ms.map(m=>{ const H=_mkHousing(P,m)||{}; const p=H.permits||{}, Q=p.quarter||{}, Y=p.quarterYoy||{}, r=H.rent||{}, nq=(H.newCon||{}).quarter||{};
+  return [_mkMarket(P,m).name,_mkHn(Q.tot),_mkHp(Y.tot),_mkHn(Q.sf),_mkHp(Y.sf),_mkHn(Q.u24),_mkHn(Q.mf),_mkHp(Y.mf),_mkHn(Q.mfB),_mkHn(nq.sales),_mkHp(nq.yoy),_mkHusd(r.value),_mkHp(r.yoy)]; }); }
+function _mkHRowsYtd(P,ms){ return ms.map(m=>{ const H=_mkHousing(P,m)||{}; const p=H.permits||{}, T=p.ytd||{}, Y=p.ytdYoy||{}, t12=p.t12||{};
+  return [_mkMarket(P,m).name,_mkHn(T.tot),_mkHp(Y.tot),_mkHn(T.sf),_mkHp(Y.sf),_mkHn(T.u24),_mkHn(T.mf),_mkHp(Y.mf),_mkHn(T.mfB),_mkHn(p.mfAvgSize),_mkHn(t12.mf),_mkHn(t12.tot)]; }); }
+const MK_H_COLS={
+  month:['Market','All units','YoY','Single-family','YoY','Apartments (5+)','YoY','Apt rent (Zillow MF)','Rent YoY','New-home sales','YoY','New-home median','YoY','Active listings','YoY','Days on mkt'],
+  quarter:['Market','All units','YoY','Single-family','YoY','2-4 units','Apartments (5+)','YoY','5+ bldgs','New-home sales','YoY','Apt rent','Rent YoY'],
+  ytd:['Market','All units','YoY','Single-family','YoY','2-4 units','Apartments (5+)','YoY','5+ bldgs','Avg units / 5+ bldg','Trailing 12-mo 5+','Trailing 12-mo all']
+};
+function _mkHSpanLabels(P,ms){ const H=ms.map(m=>_mkHousing(P,m)).find(h=>h&&h.permits)||{}; const p=H.permits||{}; const any=k=>{ const x=ms.map(m=>_mkHousing(P,m)).find(h=>h&&h[k]); return x?x[k]:null; };
+  const r=any('rent'), n=any('newCon'), l=any('listings');
+  return { through:p.through||'', quarter:(p.quarterLabel||'')+(p.quarterSpan?' ('+p.quarterSpan+(p.quarterMonths<3?' published':'')+')':''), ytd:(p.months&&p.months.length?p.months[0]+'-'+p.months[p.months.length-1]+' '+p.year:''),
+    rent:r?r.label:'', newCon:n?n.label:'', newConQ:n&&n.quarter?n.quarter.span+' '+(n.month||'').slice(0,4):'', listings:l?l.label:'', lastMonth:p.lastMonth, year:p.year, months:p.months||[] }; }
+function _mkHMonthNote(S){ return 'Permits: '+S.through+'. Apartment rent: '+(S.rent||'—')+'. New-home sales and price: '+(S.newCon||'—')+'. Listings: '+(S.listings||'—')+'. YoY = same month a year earlier.'; }
+
+/* ---------- screen: tab card + market editor panel ---------- */
+function _mkHTable(cols,rows){ return `<div style="overflow:auto"><table class="mk-rows mk-htab"><thead><tr>${cols.map((c,i)=>`<th style="${i?'text-align:right;':''}white-space:nowrap">${_mkEsc(c)}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map((v,i)=>`<td style="${i?'text-align:right;':'font-weight:600;'}white-space:nowrap">${_mkEsc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`; }
+function _mkHousingCard(){
+  const st=window._mkState; const P=_mkLatestHousingDoc(); const cfg=_mkConfig(_mkDoc()||P||{});
+  if(!P) return `<div class="mk-card"><div class="mk-card-h"><h2>🏠 New housing &amp; apartments</h2></div><div class="mk-card-b mk-note">Census permits by type (single-family, 2-4 units, 5+ unit apartments), apartment rents, new-home sales and listings for every market pull automatically on the 1st and 15th of each month. Nothing has been pulled yet — use 🔄 Refresh now under the data grid.</div></div>`;
+  const ms=cfg.markets.map(m=>m.id).filter(id=>_mkHasHousing(P,id)); const S=_mkHSpanLabels(P,ms); const A=_mkResiAuto(P); const tab=st.hTab||'month';
+  const btn=(k,l)=>`<button type="button" class="mk-btn mk-btn-sm" aria-pressed="${tab===k}" style="${tab===k?'font-weight:800;outline:2px solid currentColor;outline-offset:-2px':''}" onclick="window._mkHTab('${k}')">${l}</button>`;
+  const body=tab==='quarter'?_mkHTable(MK_H_COLS.quarter,_mkHRowsQuarter(P,ms))+`<p class="mk-note">Permits ${_mkEsc(S.quarter)} vs the same months a year earlier. New-home sales ${_mkEsc(S.newConQ||'—')}. Apartment rent ${_mkEsc(S.rent||'—')}.</p>`
+    :tab==='ytd'?_mkHTable(MK_H_COLS.ytd,_mkHRowsYtd(P,ms))+`<p class="mk-note">Permits ${_mkEsc(S.ytd)} vs the same months a year earlier; trailing 12 months ends ${_mkEsc(S.through)}.</p>`
+    :_mkHTable(MK_H_COLS.month,_mkHRowsMonth(P,ms))+`<p class="mk-note">${_mkEsc(_mkHMonthNote(S))}</p>`;
+  return `<div class="mk-card"><div class="mk-card-h"><h2>🏠 New housing &amp; apartments</h2><span class="mk-muted">Official data through ${_mkEsc(S.through||'—')} · ${_mkEsc(P.short||_mkPeriodShort(P.id))} · pulled ${_mkEsc(A&&A.ranAt?new Date(A.ranAt).toLocaleDateString('en-US',{month:'short',day:'numeric'}):'')}</span><span style="flex:1"></span>
+      <button class="mk-btn mk-btn-sm mk-btn-dark" onclick="window._mkGenerateMonthly(this)" title="One-page PDF: latest month, year to date, apartment permits and rents by market">🗓 Monthly one-pager</button></div>
+    <div class="mk-card-b"><div style="display:flex;gap:.4rem;flex-wrap:wrap;margin-bottom:.5rem" role="group" aria-label="Period">${btn('month','Latest month')}${btn('quarter','Quarter')}${btn('ytd','Year to date')}</div>${body}
+      <p class="mk-note">Sources: ${_mkEsc(MK_H_SOURCES.join(' · '))}. Pulled as published, never estimated. Apartment vacancy, absorption, deliveries and units under construction come from the CoStar multifamily report when it is imported. The quarterly page prints in the full report when <b>Residential</b> is ticked.</p></div></div>`; }
+window._mkHTab=function(k){ window._mkState.hTab=k; _mkRender(); };
+function _mkHousingPanel(P,m){ const H=_mkHousing(P,m); if(!H||!H.permits) return '';
+  const S=_mkHSpanLabels(P,[m]); const cs=(H.permits.counties||[]);
+  return `<details class="mk-draft" style="border:1px solid var(--border,#D1D5DB);border-radius:10px;padding:.5rem .7rem;margin:.4rem 0 .8rem"><summary style="cursor:pointer;font-weight:700">📊 New housing &amp; apartments · official data through ${_mkEsc(S.through)} (automatic, read-only)</summary>
+    <div class="mk-lbl" style="margin-top:.5rem">Latest month</div>${_mkHTable(MK_H_COLS.month,_mkHRowsMonth(P,[m]))}
+    <div class="mk-lbl">Quarter · ${_mkEsc(S.quarter)}</div>${_mkHTable(MK_H_COLS.quarter,_mkHRowsQuarter(P,[m]))}
+    <div class="mk-lbl">Year to date · ${_mkEsc(S.ytd)}</div>${_mkHTable(MK_H_COLS.ytd,_mkHRowsYtd(P,[m]))}
+    ${cs.length?`<div class="mk-lbl">By county, year to date</div>${_mkHTable(['County','Single-family','YoY','2-4 units','Apartments (5+)','YoY','5+ bldgs','All units','YoY'],cs.map(c=>[c.name,_mkHn(c.sf),_mkHp(c.sfYoy),_mkHn(c.u24),_mkHn(c.mf),_mkHp(c.mfYoy),_mkHn(c.mfB),_mkHn(c.tot),_mkHp(c.totYoy)]))}`:''}
+    <p class="mk-note">${_mkEsc(MK_H_SOURCES.join(' · '))}. County year-to-date files carry Census revisions, so single-family totals can differ by a percent or two from the FRED monthly series in the fields below.</p></details>`; }
+
+/* ---------- PDF ---------- */
+function _mkHChartSeries(P,ms,kind){ return ms.map(m=>{ const H=_mkHousing(P,m)||{}; if(kind==='rent'){ const s=(H.rent&&H.rent.series)||[]; return {label:_mkMarket(P,m).name,v:s.map(x=>x.v==null?NaN:x.v)}; } return {label:_mkMarket(P,m).name,v:((H.permits||{}).mfByMonth||[]).map(x=>x==null?NaN:x)}; }); }
+function _mkHMulti(R,x,y,w,h,months,series){   // 6 distinct colours + end labels pushed apart so they never print on top of each other
+  const doc=R.doc; const n=months.length; const all=series.flatMap(s=>s.v).filter(v=>isFinite(v)); if(!n||!all.length){ R.t('No monthly series published yet',x+w/2,y+h/2,{size:6.5,color:MK_GREY2,align:'center'}); return; }
+  const hi=Math.max(...all), lo=Math.min(...all); const pad=(hi-lo)*0.15||100; const ax=R.axis(Math.max(0,lo-pad),hi+pad,4); const mx=ax.mx, mn=ax.mn, step=ax.step; const ticks=Math.round((mx-mn)/step);
+  const px=x+30, py=y+10, pw=w-118, ph=h-26; const sc=v=>py+ph*(mx-v)/(mx-mn); const cx=i=>px+pw*i/Math.max(1,n-1);
+  for(let i=0;i<=ticks;i++){ const v=mn+step*i; const yy=sc(v); R.line(px,yy,px+pw,yy,[232,230,226],0.4); R.t(Math.round(v).toLocaleString('en-US'),px-3,yy+1.8,{size:5,color:MK_GREY,align:'right'}); }
+  const cols=[[196,30,58],[20,20,20],[0,150,160],[70,110,200],[210,140,40],[130,90,170]]; const labs=[];
+  series.forEach((s,k)=>{ const c=cols[k%cols.length]; doc.setDrawColor(...c); doc.setLineWidth(1); for(let i=1;i<Math.min(n,s.v.length);i++){ if(isFinite(s.v[i-1])&&isFinite(s.v[i])) doc.line(cx(i-1),sc(s.v[i-1]),cx(i),sc(s.v[i])); }
+    let li=Math.min(n,s.v.length)-1; while(li>=0&&!isFinite(s.v[li])) li--; if(li>=0) labs.push({y:sc(s.v[li])+2,label:s.label+' '+Math.round(s.v[li]).toLocaleString('en-US'),c,x:cx(li)}); });
+  labs.sort((a,b)=>a.y-b.y); for(let i=1;i<labs.length;i++) if(labs[i].y-labs[i-1].y<7) labs[i].y=labs[i-1].y+7; const over=labs.length?labs[labs.length-1].y-(py+ph+2):0; if(over>0) labs.forEach(l=>{ l.y-=over; });
+  labs.forEach(l=>R.t(l.label,px+pw+4,l.y,{f:'sans',st:'bold',size:5,color:l.c}));
+  months.forEach((m,i)=>R.t(m,cx(i),py+ph+8,{size:5,color:MK_GREY,align:'center'})); }
+function _mkPgHouseApt(R,P,plan,pg){
+  const M=R.M; const monthly=!!(pg&&pg.monthly); const ms=plan.housingMarkets||[]; const S=_mkHSpanLabels(P,ms);
+  if(monthly) R.short=S.through||R.short;   // footer reads the month, not the quarter
+  R.newPage(false,(monthly?'Monthly update':'Residential')+' · New housing and apartments · '+R.short);
+  R.lbl(monthly?'Data through '+S.through+' · '+(ms.length===_mkConfig(P).markets.length?'all markets':_mkMarketsLine(P,ms)):'New housing and apartments · '+(ms.length===_mkConfig(P).markets.length?'all markets':_mkMarketsLine(P,ms)),M,66);
+  R.title(monthly?'Housing and apartments,':'New housing',monthly?'this month.':'and apartments.',M,94,24);
+  R.para('Census permits by type, apartment rents, new-home sales and resale listings for each market. Official series as published; no estimates.',R.W-M,66,300,{size:6.4,lh:1.3,color:MK_GREY,align:'right',maxLines:2});
+  const W=720; const sz={size:6.3,hsize:5,maxCellLines:1};
+  const cm=[{t:'Market',w:1.7,bold:true},...MK_H_COLS.month.slice(1).map(t=>({t,w:/rent|median|listings|single/i.test(t)?1.05:0.8,al:'right'}))];
+  const cq=[{t:'Market',w:1.7,bold:true},...MK_H_COLS.quarter.slice(1).map(t=>({t,w:/sales|apart|single|rent/i.test(t)?1.05:0.8,al:'right'}))];
+  const cy=[{t:'Market',w:1.7,bold:true},...MK_H_COLS.ytd.slice(1).map(t=>({t,w:/trailing|avg|apart|single/i.test(t)?1.1:0.8,al:'right'}))];
+  let y=114;
+  const sec=(label,cols,rows)=>{ R.lbl(label,M,y,{size:6.2,color:[70,70,70],cs:0.9}); y=R.table(M,y+8,W,cols,rows,sz)+10; };
+  if(monthly){ sec('Latest month · permits '+S.through,cm,_mkHRowsMonth(P,ms)); sec('Year to date · '+S.ytd+' vs the same months a year earlier',cy,_mkHRowsYtd(P,ms)); }
+  else { sec('Quarter · '+S.quarter+' vs the same months a year earlier',cq,_mkHRowsQuarter(P,ms)); sec('Year to date · '+S.ytd+' vs the same months a year earlier',cy,_mkHRowsYtd(P,ms)); }
+  const by=Math.max(y+2,330), bEnd=548, half=(W-12)/2;
+  R.panel(M,by,half,bEnd-by); R.ptitle('Apartment permits (5+ units) by month, '+(S.year||''),M+9,by+14);
+  _mkHMulti(R,M+8,by+24,half-16,bEnd-by-34,(S.months||[]).slice(),_mkHChartSeries(P,ms,'mf'));
+  const x2=M+half+12; R.panel(x2,by,half,bEnd-by);
+  if(monthly){ const H0=ms.map(m=>_mkHousing(P,m)).find(h=>h&&h.rent&&h.rent.series)||{}; const mo=((H0.rent||{}).series||[]).map(s=>s.m);
+    R.ptitle('Apartment rent, last 12 months (Zillow multifamily, $/mo)',x2+9,by+14); _mkHMulti(R,x2+8,by+24,half-16,bEnd-by-34,mo,_mkHChartSeries(P,ms,'rent')); }
+  else { R.ptitle('Permits by county, year to date',x2+9,by+14);
+    const rows=[]; ms.forEach(m=>{ ((_mkHousing(P,m)||{}).permits||{}).counties?.forEach(c=>rows.push([c.name+' ('+_mkMarket(P,m).name+')',_mkHn(c.sf),_mkHp(c.sfYoy),_mkHn(c.mf),_mkHp(c.mfYoy),_mkHn(c.tot),_mkHp(c.totYoy)])); });
+    R.table(x2+9,by+24,half-18,[{t:'County',w:2.4},{t:'Single-family',w:1,al:'right'},{t:'YoY',w:0.8,al:'right'},{t:'Apartments (5+)',w:1.1,al:'right'},{t:'YoY',w:0.8,al:'right'},{t:'All units',w:0.9,al:'right'},{t:'YoY',w:0.8,al:'right'}],rows,{size:5.9,hsize:4.8,maxCellLines:1,maxY:bEnd-4}); }
+  R.para((monthly?_mkHMonthNote(S)+' ':'New-home sales '+(S.newConQ||'—')+'; apartment rent '+(S.rent||'—')+'. ')+'Sources: '+MK_H_SOURCES.join('; ')+'. 5+ unit permits lead apartment deliveries by roughly 18-30 months; apartment vacancy, absorption and units under construction are on the CoStar multifamily pages.',M,bEnd+10,W,{size:5.4,lh:1.28,color:MK_GREY,maxLines:3});
+  R.footer();
+}
+window._mkGenerateMonthly=async function(btn){
+  const P=_mkLatestHousingDoc(); if(!P){ showToast('No housing data pulled yet — use 🔄 Refresh now','warning',5000); return; }
+  const cfg=_mkConfig(_mkDoc()||P); const sel=_mkSelection(_mkDoc()||P); const ms=cfg.markets.map(m=>m.id).filter(id=>sel.markets.includes(id)&&_mkHasHousing(P,id));
+  if(!ms.length){ showToast('Pick at least one market with housing data','warning'); return; }
+  const done=elcBusy(btn,'Building…');
+  try{ const doc=await _mkBuild(P,{markets:ms,assets:[],residential:true,variant:'monthly'}); const S=_mkHSpanLabels(P,ms);
+    const name='ELC_Housing_Apartments_Monthly_'+(S.through||P.id).replace(/\s+/g,'_')+(ms.length<cfg.markets.length?'_'+ms.map(m=>_mkMarket(P,m).name.replace(/[^A-Za-z]/g,'')).join('-'):'')+'.pdf';
+    const url=doc.output('bloburl'); const w=window.open(url,'_blank'); if(!w){ doc.save(name); showToast('Pop-up blocked — the PDF was downloaded instead','warning',6000); } else showToast('Monthly housing & apartments one-pager opened in a new tab','success',4000); }
+  catch(e){ console.error('[mk] monthly',e); showToast('Could not build the monthly one-pager: '+e.message,'error',8000); }
+  finally{ done(); } };
+window._mkHousing=_mkHousing; window._mkLatestHousingDoc=_mkLatestHousingDoc;
+/* ---------- end HOUSEAPT-20261130 ---------- */
+
 /* ===== MKTREPORT_BLOCK_END ===== */
 
 </script>
