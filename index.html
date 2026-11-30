@@ -17833,9 +17833,10 @@ function viewValuation(){
         </select>
       </div>
       <div style="flex:1;min-width:180px">
-        <div style="font-size:.68rem;font-weight:700;color:#6b7280;text-transform:uppercase;letter-spacing:.05em;margin-bottom:.3rem">Parcel ID</div>
-        <input id="val-parcel" placeholder="e.g. 402106401001" style="width:100%;border:1px solid #d1d5db;border-radius:8px;padding:.42rem .65rem;font-size:.88rem;outline:none;box-sizing:border-box" oninput="_valClearAlt()" onkeydown="if(event.key==='Enter')_valRun()"/>
+        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:.5rem;margin-bottom:.3rem"><span style="font-size:.68rem;font-weight:700;color:#6b7280;text-transform:uppercase;letter-spacing:.05em">Parcel ID</span><button type="button" id="val-parcel-add" onclick="window._valAddParcel()" title="Sites of 2–10 parcels sold as one" aria-label="Add another parcel to this site">+ Add parcel</button></div><!-- ASMSR-20261130 -->
+        <input id="val-parcel" placeholder="e.g. 402106401001" style="width:100%;border:1px solid #d1d5db;border-radius:8px;padding:.42rem .65rem;font-size:.88rem;outline:none;box-sizing:border-box" oninput="_valClearAlt()" onkeydown="if(event.key==='Enter')_valRun()" onblur="window._valParcelBlur&&window._valParcelBlur()"/>
       </div>
+      <div id="val-parcel-extra" role="group" aria-label="More parcels on this site"></div><!-- ASMSR-20261130 -->
       <div style="color:#9ca3af;font-size:.8rem;padding-bottom:.45rem;flex:0 0 auto">or</div>
       <div style="flex:2;min-width:220px;position:relative">
         <div style="font-size:.68rem;font-weight:700;color:#6b7280;text-transform:uppercase;letter-spacing:.05em;margin-bottom:.3rem">Property Address</div>
@@ -18042,9 +18043,11 @@ async function _valRun(opts){
   // county / parcel / address / point. It never reads or paints the Site Research tab, never
   // uses that tab's map pin, and returns the merged result instead of rendering it.
   const _o = (opts && opts.silent) ? opts : null;
+  if(!_o && window._valNormalizeParcels) window._valNormalizeParcels();   // ASMSR-20261130 — first box filled, pasted lists split, 10 max
   const county = _o ? (_o.county||'') : ((document.getElementById('val-county')||{}).value||'');
   const parcel  = _o ? String(_o.parcel||'').trim()  : ((document.getElementById('val-parcel')||{}).value||'').trim();
   const address = _o ? String(_o.address||'').trim() : ((document.getElementById('val-address')||{}).value||'').trim();
+  let _asmIds = window._asmSplit ? (_o ? window._asmSplit(_o.parcels||[]) : window._valParcelList()) : [];   // ASMSR-20261130 — the site's parcel set
 
   if(!county){ showToast('Please select a county.','error'); return; }
   if(!parcel && !address){ showToast('Enter a parcel ID or address.','error'); return; }
@@ -18060,7 +18063,7 @@ async function _valRun(opts){
       <div style="text-align:center;color:#6b7280">
         <div style="font-size:1.8rem;margin-bottom:.6rem;animation:spin 1.2s linear infinite;display:inline-block">⏳</div>
         <div style="font-size:.9rem;font-weight:600">AI is researching this site…</div>
-        <div style="font-size:.78rem;margin-top:.3rem;color:#9ca3af">Pulling property appraiser, environmental records, wetlands & more</div>
+        <div style="font-size:.78rem;margin-top:.3rem;color:#9ca3af">Pulling property appraiser, environmental records, wetlands & more${_asmIds.length>1?' — all '+_asmIds.length+' parcels':''}</div>
       </div>
     </div>`;
 
@@ -18174,6 +18177,11 @@ async function _valRun(opts){
     }
     console.log('[SiteResearch] PA API confirmed:', paApiData.owner, paApiData.parcelId);
   }
+
+  // ASMSR-20261130 — an address plus extra parcels: the address's own parcel leads the set.
+  if(!_o && !parcel && _asmIds.length && paApiData && paApiData.parcelId && window._asmSplit){ _asmIds=window._asmSplit([paApiData.parcelId].concat(_asmIds)).slice(0,10); if(_asmIds.length>1 && window._valSetParcels) window._valSetParcels(_asmIds); }
+  const _asmP = (window._valAsmStart && _asmIds.length>1) ? window._valAsmStart({ids:_asmIds, county, address, pt:_pt, primaryPA:paApiData, primaryConf:confirmed}) : null;   // runs beside the AI call
+  if(!_o && !_asmP && window._valAsmClear) window._valAsmClear();
 
   // Build AI prompt
   const sys = `You are a Florida commercial real estate due diligence analyst with live web search access. The user has provided a property identifier. You MUST search the web to find current, accurate data — do NOT rely on training data for property-specific facts like owner name, assessed value, acreage, prior sales, or zoning. Search the county property appraiser website directly, then FDEP OCULUS, SWFWMD, and Municode. Return ONLY valid JSON — no prose, no code fences, nothing outside the JSON object.
@@ -18332,7 +18340,7 @@ These ground-truth values are CORRECT and already verified. Do not contradict th
 For anything NOT in the ground-truth block: if you did not actually retrieve it from a source, return null. A null is a correct answer that tells the broker to go look. An invented or county-generalized value is a defect that can cost a deal. Never substitute "typical for this county/region" for a parcel-specific fact.`;
 
   try {
-    const raw = await _valCallAI(userMsg, sys);
+    const raw = await _valCallAI(userMsg + (window._valAsmPromptNote ? window._valAsmPromptNote(_asmIds) : ''), sys);   // ASMSR-20261130
     if(!raw){ throw new Error('No response from AI'); }
 
     let data;
@@ -18431,7 +18439,9 @@ For anything NOT in the ground-truth block: if you did not actually retrieve it 
     }
 
     // Stash URL vars so _valRenderResults (separate scope) can access them
+    let _asmRes=null; if(_asmP){ try{ _asmRes=await _asmP; }catch(e){ console.warn('[ASMSR]', e); } if(_asmRes && window._valAsmApply) window._valAsmApply(data, _asmRes); }   // ASMSR-20261130
     window._valCtx = { parcel, address, county, pa, paDeepLink, fdepUrl, swfwmdUrl, femaUrl, municodeUrl, addrEncoded, inSwfwmd };
+    if(_asmIds.length>1) window._valCtx.parcels=_asmIds.slice();   // ASMSR-20261130
     if(_o){ window._valLastResult = data; return data; }   // OMCARD-20261119
     _valRenderResults(data, pa, inSwfwmd);
     // Sourced facts go ABOVE the narrative, so the reader sees what is confirmed
@@ -18441,6 +18451,7 @@ For anything NOT in the ground-truth block: if you did not actually retrieve it 
       head.innerHTML=_valRenderConfirmed(confirmed);
       resultsEl.insertBefore(head, resultsEl.firstChild);
     }
+    if(_asmRes && resultsEl && window._valAsmShow) window._valAsmShow(resultsEl, _asmRes);   // ASMSR-20261130 — 🧩 card on top + outlines on the map
     // Init FEMA flood mini-map after HTML is in the DOM
     setTimeout(_valInitFloodMinimap, 150);
     // After AI returns, geocoding has had time to complete — rebuild coordinate-sensitive quick links
@@ -19655,7 +19666,7 @@ async function _omResolvePoint(address, parcel, county, cardConf){
   const c = cardConf || window._valConfirmed;
   if(c && c.lat!=null && c.lon!=null) return {lat:c.lat, lon:c.lon, src:'research'};
   if(typeof _prGeocode==='function'){
-    const g = await _prGeocode((address || (parcel+' '+county+' County'))+', FL');
+    const g = await _prGeocode((address || (String(parcel||'').split(',')[0]+' '+county+' County'))+', FL');   // ASMSR-20261130: first parcel of a set
     if(g && g.lat!=null) return {lat:g.lat, lon:g.lon, src:'geocode'};
   }
   return null;
@@ -19717,7 +19728,7 @@ async function _omParcelSet(pt, address, ids){
     const env={xmin:pt.lon-pad, ymin:pt.lat-pad, xmax:pt.lon+pad, ymax:pt.lat+pad, spatialReference:{wkid:4326}};
     for(let page=0; page<6; page++){
       const d=await _omJSON(_OM_CADASTRAL+'?'+_omQS({geometry:env, geometryType:'esriGeometryEnvelope', inSR:'4326', spatialRel:'esriSpatialRelIntersects',
-        outFields:'PARCEL_ID,PARCELNO,ALT_KEY,PHY_ADDR1,LND_SQFOOT', returnGeometry:'true', outSR:'4326', resultOffset:String(page*2000), resultRecordCount:'2000', f:'json'}), 30000);
+        outFields:'PARCEL_ID,PARCELNO,ALT_KEY,PHY_ADDR1,LND_SQFOOT,OWN_NAME', returnGeometry:'true', outSR:'4326', resultOffset:String(page*2000), resultRecordCount:'2000', f:'json'}), 30000);
       if(!d) break; take(d.features||[]);
       if(!d.exceededTransferLimit || want.every(w=>w.feat)) break;
     }
@@ -19725,7 +19736,7 @@ async function _omParcelSet(pt, address, ids){
   const miss=want.filter(w=>!w.feat);
   if(miss.length){   // last try: the raw IDs as the roll may store them
     const forms=[...new Set(miss.flatMap(w=>[w.id.toUpperCase(), w.id.toUpperCase().replace(/[-.]/g,' ').replace(/\s+/g,' ')]))].map(x=>"'"+x.replace(/'/g,"''")+"'");
-    const d=await _omJSON(_OM_CADASTRAL+'?'+_omQS({where:'PARCEL_ID IN ('+forms.join(',')+')', outFields:'PARCEL_ID,PARCELNO,ALT_KEY,PHY_ADDR1,LND_SQFOOT', returnGeometry:'true', outSR:'4326', f:'json'}), 20000);
+    const d=await _omJSON(_OM_CADASTRAL+'?'+_omQS({where:'PARCEL_ID IN ('+forms.join(',')+')', outFields:'PARCEL_ID,PARCELNO,ALT_KEY,PHY_ADDR1,LND_SQFOOT,OWN_NAME', returnGeometry:'true', outSR:'4326', f:'json'}), 20000);
     if(d) take(d.features||[]);
   }
   const got=want.filter(w=>w.feat);
@@ -19734,7 +19745,7 @@ async function _omParcelSet(pt, address, ids){
   const st=_omRingStats(rings);
   const sqft=got.reduce((s,w)=>s+((+w.feat.attributes.LND_SQFOOT>0)?+w.feat.attributes.LND_SQFOOT:_omRingStats(w.feat.geometry.rings).acres*43560),0);
   return Object.assign(st, {rings, acres:sqft/43560, sqft, count:got.length, ids:got.map(w=>w.id), unmatched:want.filter(w=>!w.feat).map(w=>w.id),
-    attrs:got[0].feat.attributes, parcels:got.map(w=>({id:w.id, rings:w.feat.geometry.rings, sqft:+w.feat.attributes.LND_SQFOOT||null, addr:w.feat.attributes.PHY_ADDR1}))});
+    attrs:got[0].feat.attributes, parcels:got.map(w=>({id:w.id, rings:w.feat.geometry.rings, sqft:+w.feat.attributes.LND_SQFOOT||null, addr:w.feat.attributes.PHY_ADDR1, owner:w.feat.attributes.OWN_NAME||''}))});   // ASMSR-20261130: owner per parcel
 }
 // After an assemblage is totalled, a blank card acreage gets the total (never overwrites).
 async function _omFillAssemblageAcres(deal, poly){
@@ -20060,7 +20071,7 @@ async function _valGenerateOM(opts){
   const restore = (typeof elcBusy==='function' && btn) ? elcBusy(btn,'Building OM…') : null;
   try{
     const county  = opts ? (opts.county||'') : ((document.getElementById('val-county')||{}).value||'');
-    const parcel  = opts ? String(opts.parcel||'').trim() : ((document.getElementById('val-parcel')||{}).value||'').trim();
+    const parcel  = opts ? String(opts.parcel||'').trim() : ((window._valCtx&&window._valCtx.parcels&&window._valCtx.parcels.length>1) ? window._valCtx.parcels.join(', ') : ((document.getElementById('val-parcel')||{}).value||'').trim());   // ASMSR-20261130: the researched parcel set
     const address = opts ? String(opts.address||'').trim() : ((document.getElementById('val-address')||{}).value||'').trim();
     const d = opts ? opts.d : window._valLastResult;
     const p = d.property||{}, z = d.zoning||{};
@@ -20084,13 +20095,13 @@ async function _valGenerateOM(opts){
     const cGeo = (rings && (rings.fiveMile||rings.threeMile||{}).countyGeoid) || conf.fips || '';
     const [wet, flood, countyAcs] = center ? await Promise.all([_omWetlands(poly, center), _omFlood(poly, center), _omCountyACS(cGeo)]) : [null, null, null];
     const places = center ? _omNearPlaces(center) : [];
-    const deal = (opts && opts.deal) || _omDealFor(siteAddr, [parcel, p.parcelId, cp.parcelId]);
+    const deal = (opts && opts.deal) || _omDealFor(siteAddr, _omSplitIds([parcel, p.parcelId, cp.parcelId]));   // ASMSR-20261130
 
     const zCode = (conf.cityZoning&&!conf.cityZoning._noAnswer&&conf.cityZoning.code) || (conf.zoning&&conf.zoning.code) || p.zoning || '';
     const juris = (conf.juris&&conf.juris.label) || z.source || '';
     const facts = [
       'Address: '+(siteAddr||'n/a'), 'County: '+county, 'Jurisdiction (confirmed from GIS): '+(juris||'n/a'),
-      'Parcel ID: '+(p.parcelId||cp.parcelId||parcel||'n/a'),
+      'Parcel ID: '+((poly&&poly.count>1)?poly.ids.join(', ')+' ('+poly.count+'-parcel assemblage, '+(+poly.acres).toFixed(2)+'± ac total)':(p.parcelId||cp.parcelId||parcel||'n/a')),   // ASMSR-20261130
       'Acreage: '+(p.acreage||cp.acreage||(poly?poly.acres.toFixed(2)+' ac (GIS)':'n/a')),
       'Zoning district (confirmed from GIS): '+(zCode||'n/a')+(z.description?' — '+z.description:''),
       'Future land use: '+((conf.zoning&&conf.zoning.flu)||p.futureYearLandUse||'n/a'),
@@ -20196,7 +20207,7 @@ async function _omCardResearch(deal, win){
     if(!county){ try{ win.close(); }catch(e){} await elcAlert('Terra could not tell which county this property is in. Add the county to the card, then try again.'); return null; }
 
     let d=null, conf=null, ctxRun=null;
-    try{ d=await _valRun({silent:true, county, parcel, address, lat:pt&&pt.lat, lon:pt&&pt.lon}); conf=window._valConfirmed||null; ctxRun=window._valCtx||null; }
+    try{ d=await _valRun({silent:true, county, parcel, address, lat:pt&&pt.lat, lon:pt&&pt.lon, parcels:(Array.isArray(deal.parcelRaw)&&deal.parcelRaw.length>1)?deal.parcelRaw:null/* ASMSR-20261130 */}); conf=window._valConfirmed||null; ctxRun=window._valCtx||null; }
     finally{ window._valLastResult=keep.r; window._valConfirmed=keep.c; window._valCtx=keep.x; }
     if(!d) throw new Error('Site Research returned nothing for this property.');
     const cpt = (conf && conf.lat!=null) ? {lat:conf.lat, lon:conf.lon} : pt;
@@ -21000,7 +21011,7 @@ async function _valGenerateProposal(opts){
   const restore = (typeof elcBusy==='function' && btn) ? elcBusy(btn,'Building…') : null;
   try{
     const county  = opts ? (opts.county||'') : ((document.getElementById('val-county')||{}).value||'');
-    const parcel  = opts ? String(opts.parcel||'').trim() : ((document.getElementById('val-parcel')||{}).value||'').trim();
+    const parcel  = opts ? String(opts.parcel||'').trim() : ((window._valCtx&&window._valCtx.parcels&&window._valCtx.parcels.length>1) ? window._valCtx.parcels.join(', ') : ((document.getElementById('val-parcel')||{}).value||'').trim());   // ASMSR-20261130: the researched parcel set
     const address = opts ? String(opts.address||'').trim() : ((document.getElementById('val-address')||{}).value||'').trim();
     const d = opts ? opts.d : window._valLastResult;
     const conf = Object.assign({}, (opts ? opts.conf : window._valConfirmed) || {}, opts?{__card:true}:{});
@@ -21629,7 +21640,7 @@ function _srReady(){ return !!(typeof _fbDb!=='undefined' && _fbDb && _fbFns && 
 function _srEsc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 function _srSiteKey(county, parcel, address){
   const c=String(county||'').toLowerCase().replace(/\s+county$/,'').trim();
-  const p=String(parcel||'').replace(/[^0-9a-z]/gi,'').toLowerCase();
+  const p=String(parcel||'').split(/[,;\n]+/).map(x=>x.replace(/[^0-9a-z]/gi,'').toLowerCase()).filter(Boolean).sort().join('+');   // ASMSR-20261130: a parcel set is one site, any order
   const a=String(address||'').toLowerCase().replace(/,?\s*(fl|florida)\b.*$/,'').replace(/[^0-9a-z]+/g,' ').trim();
   return c+'|'+(p||a);
 }
@@ -21667,18 +21678,19 @@ async function _srSaveRun(o){
   const {doc, setDoc, collection}=_fbFns;
   const ref=doc(collection(_fbDb,_SR.RUNS));
   const ctx=o.ctx||{}, conf=o.conf||null, d=o.d, p=d.property||{}, cp=(conf&&conf.parcel)||{};
-  const county=String(o.county||ctx.county||'').trim(), parcel=String(o.parcel||ctx.parcel||'').trim(), address=String(o.address||ctx.address||'').trim();
+  const _plist=(ctx.parcels&&ctx.parcels.length>1)?ctx.parcels.slice(0,10):null, _asm=d.assemblage||null;   // ASMSR-20261130
+  const county=String(o.county||ctx.county||'').trim(), parcel=_plist?_plist.join(', '):String(o.parcel||ctx.parcel||'').trim(), address=String(o.address||ctx.address||'').trim();
   const payload=_srStringify({d, conf, ctx, municodeLabel:o.municodeLabel||''});
   const zc=(conf&&conf.cityZoning&&!conf.cityZoning._noAnswer&&conf.cityZoning.code)||(conf&&conf.zoning&&conf.zoning.code)||p.zoning||'';
   const rec={ county, parcel, address, siteKey:_srSiteKey(county, parcel||p.parcelId||cp.parcelId, address),
     lat: conf&&conf.lat!=null ? conf.lat : (o.lat!=null?o.lat:null), lon: conf&&conf.lon!=null ? conf.lon : (o.lon!=null?o.lon:null),
-    owner: String(cp.owner||p.owner||'').slice(0,120), acreage: String(p.acreage||cp.acreage||'').slice(0,30), zoning: String(zc).slice(0,40),
-    parcelId: String(p.parcelId||cp.parcelId||parcel||'').slice(0,60),
+    owner: String((_asm&&_asm.owners&&_asm.owners.length)?_asm.owners.join('; '):(cp.owner||p.owner||'')).slice(0,240), acreage: String((_asm&&_asm.totalAcres!=null)?_asm.totalAcres+' ac total':(p.acreage||cp.acreage||'')).slice(0,30), zoning: String((_asm&&_asm.zonings&&_asm.zonings.length)?_asm.zonings.join(', '):zc).slice(0,80),
+    parcelId: String(_plist?_plist.join(', '):(p.parcelId||cp.parcelId||parcel||'')).slice(0,400), parcels:_plist, parcelCount:_plist?_plist.length:1,   // ASMSR-20261130
     dealId:o.dealId||'', dealName:String(o.dealName||'').slice(0,120), source:o.source||'tab',
     createdAt:Date.now(), createdBy:_srUid(), createdByName:_srWho() };
   // siteKey prefers the typed parcel; a run typed by address still groups with later parcel runs via parcelId
   if(!parcel && rec.parcelId) rec.siteKey=_srSiteKey(county, rec.parcelId, address);
-  rec.label=_srLabel(rec);
+  rec.label=_plist ? ((String(address).split(',')[0].trim()||('Parcel '+_plist[0]))+' + '+(_plist.length-1)+' more parcel'+(_plist.length>2?'s':'')) : _srLabel(rec);   // ASMSR-20261130
   const bytes=(typeof Blob!=='undefined') ? new Blob([payload]).size : payload.length;
   if(bytes<=_SR.MAXINLINE) rec.payload=payload;
   else {
@@ -21733,13 +21745,14 @@ async function _srOpenRun(id){
     const r=await _srLoadRun(id), P=r.data||{};
     if(!P.d) throw new Error('This saved research has no results.');
     const set=(i,v)=>{ const e=document.getElementById(i); if(e) e.value=v||''; };
-    set('val-county', r.county); set('val-parcel', r.parcel); set('val-address', r.address);
+    set('val-county', r.county); if(window._valSetParcels) window._valSetParcels((r.parcels&&r.parcels.length)?r.parcels:r.parcel); else set('val-parcel', r.parcel); set('val-address', r.address);   // ASMSR-20261130
     const ctx=P.ctx||{};
     window._valCtx=ctx; window._valConfirmed=P.conf||null; window._valLastResult=P.d;
     const pa=ctx.pa || (typeof _FL_PA!=='undefined'&&_FL_PA[r.county]) || {name:r.county+' County PA', url:'https://floridarevenue.com/dor/property/', search:'https://floridarevenue.com/dor/property/'};
     if(r.lat!=null && r.lon!=null && typeof _valPlacePin==='function'){ try{ await _valPlacePin(r.lat, r.lon, false); if(typeof _valMap!=='undefined'&&_valMap) _valMap.setView([r.lat, r.lon], 16); }catch(e){} }
     _valRenderResults(P.d, pa, !!ctx.inSwfwmd);
     if(P.conf){ const head=document.createElement('div'); head.innerHTML=_valRenderConfirmed(P.conf); res.insertBefore(head, res.firstChild); }
+    if(window._valAsmClear) window._valAsmClear(); if(P.d.assemblage && window._valAsmShow) window._valAsmShow(res, P.d.assemblage);   // ASMSR-20261130
     setTimeout(()=>{ try{ _valInitFloodMinimap(); }catch(e){} }, 150);
     if(ctx.paDeepLink) try{ _valRefreshCoordLinks(r.county, pa, ctx.paDeepLink, ctx.fdepUrl, ctx.swfwmdUrl, ctx.inSwfwmd, ctx.municodeUrl, P.municodeLabel||('📖 Municode — '+r.county+' County')); }catch(e){}
     window._srCurrent={id:r.id, siteKey:r.siteKey, county:r.county, parcel:r.parcel, address:r.address, label:r.label, createdAt:r.createdAt};
@@ -22063,6 +22076,305 @@ window._srDeleteRun = async function(id){
   document.head.appendChild(st);
 })();
 /* ===== SRSAVE_BLOCK_END ===== */
+/* =======================================================
+   🧩 MULTI-PARCEL SITE RESEARCH (ASSEMBLAGES) — marker ASMSR-20261130
+   Ryan (2026-11-30): "some sites are 2-10 parcels that are sold as one, so need to be able to show that in
+   proposal or OM generated from this tab."
+   • ➕ Add parcel under the Site Research Parcel ID box — up to 10 parcels per site, the same limit as the card.
+     Pasting "A, B, C" into the Parcel ID box splits into one box per parcel. Duplicates are dropped.
+   • Every parcel is researched: its county PA / FDOR roll record (owner, site address, acreage, land use,
+     values) and its own point facts at an interior point of its outline (zoning, FEMA zone, NWI wetlands).
+     The first parcel also gets the full AI research + MapWise exactly as before (MapWise bills one record).
+   • The tab shows a 🧩 Assemblage card first: total acreage, every owner, zonings, flood zones, wetlands, one
+     row per parcel, plus every parcel outlined and numbered on the map.
+   • 📋 Generate OM / 📝 Proposal get the whole set → one site (outline, total acreage, every parcel ID, owners).
+   • 🗂 Saved keeps the set as ONE site (its key is the sorted parcel set, in any order), and reopening it
+     refills every parcel box.
+   • Property card OMs / proposals on an assemblage card get the same per-parcel research.
+   ======================================================= */
+const _ASM = { MAX:10, CONC:3 };
+function _asmEsc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function _asmKey(s){ return String(s||'').replace(/[^0-9a-z]/gi,'').toUpperCase(); }
+// "A, B; C\nD" or ['A','B, C'] → ['A','B','C','D'] — trimmed, de-duplicated by digits+letters.
+function _asmSplit(v){
+  const out=[], seen=new Set();
+  [].concat(v==null?[]:v).forEach(x=>String(x==null?'':x).split(/[,;\n]+/).forEach(y=>{
+    y=y.trim(); const k=_asmKey(y); if(k && !seen.has(k)){ seen.add(k); out.push(y); }
+  }));
+  return out;
+}
+window._asmSplit=_asmSplit;
+
+// ── Parcel boxes on the Site Research tab ─────────────────────────────────
+function _asmExtraInputs(){ return Array.from(document.querySelectorAll('#val-parcel-extra input.vpx-in')); }
+window._valParcelList = function(){
+  const p=document.getElementById('val-parcel');
+  return _asmSplit([p?p.value:''].concat(_asmExtraInputs().map(i=>i.value))).slice(0,_ASM.MAX);
+};
+window._valParcelValue = function(){ return window._valParcelList().join(', '); };
+function _asmRefreshBtn(){
+  const b=document.getElementById('val-parcel-add'); if(!b) return;
+  const n=1+_asmExtraInputs().length;
+  b.hidden = n>=_ASM.MAX;
+  b.textContent = n>1 ? '+ Add parcel ('+n+' of '+_ASM.MAX+')' : '+ Add parcel';
+  b.setAttribute('aria-label', 'Add another parcel to this site ('+n+' of '+_ASM.MAX+' used)');
+}
+function _asmRenumber(){
+  _asmExtraInputs().forEach((inp,i)=>{
+    const n=i+2; inp.placeholder='Parcel '+n; inp.setAttribute('aria-label','Parcel ID '+n);
+    const x=inp.parentNode && inp.parentNode.querySelector('.vpx-x'); if(x) x.setAttribute('aria-label','Remove parcel '+n);
+  });
+  _asmRefreshBtn();
+}
+window._valAddParcel = function(val, focus){
+  const box=document.getElementById('val-parcel-extra'); if(!box) return null;
+  if(1+_asmExtraInputs().length>=_ASM.MAX){ if(typeof showToast==='function') showToast('A site can have up to '+_ASM.MAX+' parcels.','warning'); return null; }
+  const row=document.createElement('div'); row.className='vpx-row';
+  const inp=document.createElement('input'); inp.className='vpx-in'; inp.type='text'; inp.autocomplete='off'; inp.value=val||'';
+  inp.addEventListener('keydown', e=>{ if(e.key==='Enter') _valRun(); });
+  inp.addEventListener('blur', ()=>{ if(_asmSplit(inp.value).length>1){ const p=document.getElementById('val-parcel'); window._valSetParcels(window._valParcelList(), !(p&&p.value.trim())); } });
+  const x=document.createElement('button'); x.type='button'; x.className='vpx-x'; x.textContent='✕'; x.title='Remove this parcel';
+  x.addEventListener('click', ()=>{
+    const v=inp.value.trim(), at=_asmExtraInputs().indexOf(inp);
+    row.remove(); _asmRenumber();
+    if(v && typeof showUndoToast==='function') showUndoToast('Parcel '+v+' removed.', ()=>{
+      const back=window._valAddParcel(v,false); const rows=_asmExtraInputs();
+      if(back && at>=0 && at<rows.length-1){ const r=back.parentNode; box.insertBefore(r, rows[at].parentNode); _asmRenumber(); }
+    }, 6000);
+    const b=document.getElementById('val-parcel-add'); if(b && !b.hidden) b.focus();
+  });
+  row.appendChild(inp); row.appendChild(x); box.appendChild(row); _asmRenumber();
+  if(focus!==false) inp.focus();
+  return inp;
+};
+// keepFirstEmpty: an address is typed and box 1 is blank — the address's parcel will lead the set, so
+// every listed parcel goes in boxes 2+.
+window._valSetParcels = function(list, keepFirstEmpty){
+  const ids=_asmSplit(list).slice(0,_ASM.MAX);
+  const p=document.getElementById('val-parcel');
+  const lead = keepFirstEmpty ? '' : (ids[0]||'');
+  if(p) p.value=lead;
+  const box=document.getElementById('val-parcel-extra'); if(box) box.innerHTML='';
+  ids.slice(keepFirstEmpty?0:1, keepFirstEmpty?_ASM.MAX-1:_ASM.MAX).forEach(v=>window._valAddParcel(v,false));
+  _asmRefreshBtn();
+  return ids;
+};
+// Called at the top of every tab run: pasted lists split, duplicates dropped, 10 max; box 1 filled
+// from box 2 unless an address is leading.
+window._valNormalizeParcels = function(){
+  if(window._valAsmClear) window._valAsmClear();
+  const p=document.getElementById('val-parcel'), a=document.getElementById('val-address');
+  const first=p?p.value.trim():'';
+  const all=_asmSplit([first].concat(_asmExtraInputs().map(i=>i.value)));
+  if(all.length>_ASM.MAX && typeof showToast==='function') showToast('Only the first '+_ASM.MAX+' parcels are used — a site can have up to '+_ASM.MAX+'.','warning');
+  const addrLeads = !first && !!(a && a.value.trim());
+  return window._valSetParcels(all, addrLeads);
+};
+// Box 1 holding a pasted list ("A, B, C") spreads it over the boxes.
+window._valParcelBlur = function(){
+  const p=document.getElementById('val-parcel');
+  if(p && _asmSplit(p.value).length>1) window._valSetParcels(window._valParcelList());
+};
+
+// ── Per-parcel research ───────────────────────────────────────────────────
+async function _asmPool(items, n, fn){
+  const out=new Array(items.length); let i=0;
+  await Promise.all(Array.from({length:Math.min(n, items.length)}, async()=>{
+    while(i<items.length){ const k=i++; try{ out[k]=await fn(items[k], k); }catch(e){ out[k]=null; console.warn('[ASMSR]', e&&e.message); } }
+  }));
+  return out;
+}
+function _asmInRing(x, y, ring){
+  let inside=false;
+  for(let i=0, j=ring.length-1; i<ring.length; j=i++){
+    const [xi,yi]=ring[i], [xj,yj]=ring[j];
+    if(((yi>y)!==(yj>y)) && (x < (xj-xi)*(y-yi)/((yj-yi)||1e-12)+xi)) inside=!inside;
+  }
+  return inside;
+}
+// A point INSIDE the parcel (an L-shaped lot's centroid can sit on the neighbour).
+function _asmInteriorPoint(rings){
+  if(!rings || !rings.length) return null;
+  const ring=rings.reduce((a,r)=>(r&&r.length>(a?a.length:0))?r:a, null); if(!ring || ring.length<3) return null;
+  const st=(typeof _omRingStats==='function') ? _omRingStats([ring]) : null;
+  if(st && st.centroid && _asmInRing(st.centroid[0], st.centroid[1], ring)) return {lon:st.centroid[0], lat:st.centroid[1]};
+  // Scanlines: the middle of the widest inside stretch on any of 15 horizontal lines (works for thin arms).
+  let ymin=Infinity, ymax=-Infinity; ring.forEach(([,y])=>{ ymin=Math.min(ymin,y); ymax=Math.max(ymax,y); });
+  let best=null;
+  for(let s=0; s<15; s++){
+    const y=ymin+(ymax-ymin)*(s+0.5)/15, xs=[];
+    for(let i=0, j=ring.length-1; i<ring.length; j=i++){
+      const [xi,yi]=ring[i], [xj,yj]=ring[j];
+      if((yi>y)!==(yj>y)) xs.push(xi+(y-yi)*(xj-xi)/(yj-yi));
+    }
+    xs.sort((a,b)=>a-b);
+    for(let k=0; k+1<xs.length; k+=2){ const w=xs[k+1]-xs[k]; if(!best || w>best.w) best={w, lon:(xs[k]+xs[k+1])/2, lat:y}; }
+  }
+  if(best) return {lon:best.lon, lat:best.lat};
+  return st && st.centroid ? {lon:st.centroid[0], lat:st.centroid[1]} : null;
+}
+function _asmNum(v){ const n=parseFloat(String(v==null?'':v).replace(/[^0-9.]/g,'')); return isFinite(n)&&n>0 ? n : null; }
+function _asmZone(c){ return c ? ((c.cityZoning && !c.cityZoning._noAnswer && c.cityZoning.code) || (c.zoning && c.zoning.code) || '') : ''; }
+function _asmFlood(c){ return (c && c.fema && c.fema.length) ? [...new Set(c.fema.map(z=>'Zone '+z.FLD_ZONE))] : []; }
+const _asmRound=rings=>(rings||[]).map(r=>r.map(([x,y])=>[+x.toFixed(6), +y.toFixed(6)]));
+
+// o: {ids, county, address, pt, primaryPA, primaryConf}. Null for a one-parcel site.
+window._valAsmStart = function(o){
+  const ids=_asmSplit(o && o.ids).slice(0,_ASM.MAX);
+  if(ids.length<2) return null;
+  return (async()=>{
+    let set=null;
+    if(o.pt && typeof _omParcelSet==='function'){ try{ set=await _omParcelSet(o.pt, o.address||'', ids); }catch(e){ console.warn('[ASMSR] outlines', e&&e.message); } }
+    if(set && !(set.count>1) && !(set.parcels && set.parcels.length)) set=null;   // single-parcel fallback: no per-parcel outlines
+    const geo={}; ((set&&set.parcels)||[]).forEach(g=>{ geo[_asmKey(g.id)]=g; });
+    // Parcel 1 reuses the main research only when that research really is parcel 1 (same digits+letters,
+    // or same digits — roll formats differ); otherwise it is looked up like the others.
+    const lead=_asmKey(ids[0]), same=x=>{ const k=_asmKey(x), d=k.replace(/\D/g,''); return !!k && (k===lead || (d.length>=6 && d===lead.replace(/\D/g,''))); };
+    const usePA = (o.primaryPA && same(o.primaryPA.parcelId)) ? o.primaryPA : null;
+    const useConf = (o.primaryConf && o.primaryConf.parcel && same(o.primaryConf.parcel.parcelId)) ? o.primaryConf : null;
+    const rows=await _asmPool(ids, _ASM.CONC, async(id, k)=>{
+      const g=geo[_asmKey(id)]||null, ip=g?_asmInteriorPoint(g.rings):null;
+      const [pa, facts]=await Promise.all([
+        (k===0 && usePA) ? usePA : (typeof _fetchCountyPA==='function' ? Promise.resolve(_fetchCountyPA(o.county, '', id, null)).catch(()=>null) : null),
+        (k===0 && useConf) ? useConf : ((ip && typeof _valConfirmedAtPoint==='function') ? Promise.resolve(_valConfirmedAtPoint(ip.lat, ip.lon)).catch(()=>null) : null)
+      ]);
+      const fp=(facts&&facts.parcel)||{};
+      const acresGeo = g ? ((g.sqft>0 ? g.sqft/43560 : (typeof _omRingStats==='function' ? _omRingStats(g.rings).acres : null))) : null;
+      const acresPA = _asmNum(pa && pa.acreage) ?? _asmNum(fp.acreage);
+      const acres = acresGeo!=null ? acresGeo : acresPA;
+      return { n:k+1, id, matched:!!g,
+        owner: String((pa&&pa.owner)||fp.owner||g&&g.owner||'').trim(),
+        siteAddress: String((pa&&pa.siteAddress)||fp.siteAddress||(g&&g.addr)||'').trim(),
+        mailingAddress: String((pa&&pa.mailingAddress)||fp.mailingAddress||'').trim(),
+        acres: acres!=null ? +acres.toFixed(3) : null, acresSrc: acresGeo!=null ? (g.sqft>0?'FDOR land SF':'parcel outline') : (acresPA!=null?'property appraiser':''),
+        landUse: String((pa&&pa.landUse)||fp.landUse||'').trim(), marketValue: String((pa&&pa.marketValue)||fp.marketValue||'').trim(),
+        zoning: _asmZone(facts), flood: _asmFlood(facts), sfha: !!(facts && facts.fema && facts.fema.some(z=>z.SFHA_TF==='T')),
+        wetlands: (facts && facts.nwi) ? facts.nwi.length>0 : null, factsChecked: !!facts,
+        pt: ip, rings: g ? _asmRound(g.rings) : null, paFound: !!pa };
+    });
+    const R=rows.map((r,k)=>r||{n:k+1, id:ids[k], matched:false, owner:'', acres:null, flood:[], wetlands:null, factsChecked:false, paFound:false});
+    const total=R.reduce((s,r)=>s+(r.acres||0),0);
+    const uniq=a=>[...new Set(a.filter(Boolean))];
+    return { count:ids.length, ids, rows:R,
+      totalAcres: total>0 ? +total.toFixed(2) : null, missingAcres: R.filter(r=>r.acres==null).map(r=>r.id),
+      owners: uniq(R.map(r=>r.owner)), zonings: uniq(R.map(r=>r.zoning)), floodZones: uniq([].concat(...R.map(r=>r.flood||[]))),
+      sfha: R.some(r=>r.sfha), wetlandParcels: R.filter(r=>r.wetlands).map(r=>r.id),
+      notFound: R.filter(r=>!r.matched && !r.paFound).map(r=>r.id), at: Date.now() };
+  })();
+};
+window._valAsmPromptNote = function(ids){
+  ids=_asmSplit(ids); if(ids.length<2) return '';
+  return '\n\nASSEMBLAGE: this site is '+ids.length+' parcels sold together as ONE site: '+ids.join(', ')+'. The Parcel ID above is the first of them. '
+    + 'Write the summary and every narrative field about the whole assemblage. Do NOT present one parcel\'s acreage or owner as the site\'s — Terra totals acreage and lists every owner from the county records itself.';
+};
+// After the run: the site's property block speaks for the whole set (OM / proposal read it).
+window._valAsmApply = function(data, a){
+  if(!data || !a) return data;
+  data.assemblage=a;
+  data.property=data.property||{};
+  if(a.totalAcres!=null) data.property.acreage = a.totalAcres+' (total of '+a.count+' parcels)';
+  data.property.parcelId = a.ids.join(', ');
+  if(a.owners.length>1) data.property.owner = a.owners.join('; ');
+  return data;
+};
+
+// ── Display ───────────────────────────────────────────────────────────────
+window._valAsmRender = function(a){
+  if(!a || !a.rows) return '';
+  const e=_asmEsc, ac=v=>v==null?'—':(+v).toLocaleString('en-US',{maximumFractionDigits:2});
+  const flag=(t,k)=>'<span class="asm-chip'+(k?' asm-c-'+k:'')+'">'+e(t)+'</span>';
+  const rows=a.rows.map(r=>`<tr>
+      <td class="asm-n">${r.n}</td>
+      <td><b>${e(r.id)}</b>${!r.matched&&!r.paFound?flag('not found','warn'):(!r.matched?flag('no outline','muted'):'')}</td>
+      <td>${e(r.siteAddress||'—')}</td>
+      <td>${e(r.owner||'—')}</td>
+      <td class="asm-r">${ac(r.acres)}</td>
+      <td>${e(r.zoning||(r.factsChecked?'—':'not checked'))}</td>
+      <td>${e((r.flood&&r.flood.length)?r.flood.join(', '):(r.factsChecked?'—':'not checked'))}${r.sfha?flag('SFHA','warn'):''}</td>
+      <td>${r.wetlands==null?'not checked':(r.wetlands?flag('mapped','warn'):'none mapped')}</td>
+    </tr>`).join('');
+  const line=(k,v)=>v?`<div class="asm-line"><span>${e(k)}</span><b>${v}</b></div>`:'';
+  const owners=a.owners.length ? a.owners.map(e).join('<br>') : 'Not confirmed';
+  return `<section class="asm-card" aria-label="Assemblage of ${a.count} parcels">
+    <div class="asm-h">🧩 Assemblage — ${a.count} parcels sold as one site</div>
+    <div class="asm-sum">
+      ${line('Total acreage', a.totalAcres!=null ? e(ac(a.totalAcres))+'± ac'+(a.missingAcres.length?' <span class="asm-note">(missing: '+e(a.missingAcres.join(', '))+')</span>':'') : 'Not confirmed')}
+      ${line(a.owners.length>1?'Owners ('+a.owners.length+')':'Owner', owners)}
+      ${line('Zoning', a.zonings.length?e(a.zonings.join(', ')):'')}
+      ${line('Flood zones', a.floodZones.length?e(a.floodZones.join(', '))+(a.sfha?' — part of the site is in a Special Flood Hazard Area':''):'')}
+      ${line('Wetlands mapped on', a.wetlandParcels.length?e(a.wetlandParcels.join(', ')):'')}
+    </div>
+    <div class="asm-tw"><table class="asm-t">
+      <thead><tr><th scope="col">#</th><th scope="col">Parcel ID</th><th scope="col">Site address</th><th scope="col">Owner</th><th scope="col" class="asm-r">Acres</th><th scope="col">Zoning</th><th scope="col">Flood</th><th scope="col">Wetlands</th></tr></thead>
+      <tbody>${rows}</tbody>
+      <tfoot><tr><td></td><td colspan="3"><b>Total</b></td><td class="asm-r"><b>${ac(a.totalAcres)}</b></td><td colspan="3"></td></tr></tfoot>
+    </table></div>
+    ${a.notFound.length?`<div class="asm-warn">⚠️ Not found in the county or state parcel records: ${e(a.notFound.join(', '))} — check the ID format against the property appraiser.</div>`:''}
+    <div class="asm-foot">Each parcel: county property appraiser / FDOR roll (owner, address, acres) and government point services at a point inside its outline (zoning, FEMA, NWI). Acres use FDOR land square feet where the roll has it. The detailed sections below are the full research on parcel 1.</div>
+  </section>`;
+};
+window._valAsmClear = function(){
+  try{ if(window._valAsmLayer && window._valAsmLayer._map) window._valAsmLayer.remove(); }catch(e){}
+  window._valAsmLayer=null;
+};
+window._valAsmDraw = function(a){
+  window._valAsmClear();
+  if(!a || typeof L==='undefined' || typeof _valMap==='undefined' || !_valMap) return;
+  const g=L.featureGroup(); let any=false;
+  a.rows.forEach(r=>{ if(!r.rings) return; any=true;
+    r.rings.forEach(ring=>L.polygon(ring.map(([x,y])=>[y,x]), {color:'#DA291C', weight:3, fillColor:'#DA291C', fillOpacity:.15}).bindTooltip(r.n+'. '+r.id, {sticky:true}).addTo(g));
+    if(r.pt) L.marker([r.pt.lat, r.pt.lon], {interactive:false, keyboard:false, icon:L.divIcon({className:'asm-pin', html:'<span>'+r.n+'</span>', iconSize:[22,22], iconAnchor:[11,11]})}).addTo(g);
+  });
+  if(!any) return;
+  g.addTo(_valMap); window._valAsmLayer=g;
+  try{ _valMap.fitBounds(g.getBounds(), {padding:[24,24], maxZoom:18}); }catch(e){}
+};
+window._valAsmShow = function(resultsEl, a){
+  if(!resultsEl || !a) return;
+  const h=document.createElement('div'); h.innerHTML=window._valAsmRender(a);
+  resultsEl.insertBefore(h, resultsEl.firstChild);
+  window._valAsmDraw(a);
+};
+
+(function(){
+  if(document.getElementById('asmsr-css')) return;
+  const st=document.createElement('style'); st.id='asmsr-css';
+  st.textContent=`
+  #val-parcel-extra{order:5;flex-basis:100%;display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:.35rem}
+  #val-parcel-extra:empty{display:none}
+  #sr-drafts{order:6}
+  .vpx-row{display:flex;gap:.3rem;align-items:center}
+  .vpx-in{flex:1;min-width:0;border:1px solid var(--border,#d1d5db);border-radius:8px;padding:.42rem .65rem;font-size:.88rem;background:var(--surface,#fff);color:var(--text-1,#111827);box-sizing:border-box}
+  .vpx-x{flex:0 0 auto;width:30px;height:30px;border:1px solid var(--border,#d1d5db);border-radius:8px;background:var(--surface-2,#f3f4f6);color:var(--text-1,#374151);font-size:.8rem;cursor:pointer;line-height:1}
+  .vpx-x:hover{color:#b3141c;border-color:#b3141c}
+  #val-parcel-add{background:none;border:0;padding:0;color:#047a72;font-weight:700;font-size:.78rem;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+  #val-parcel-add[hidden]{display:none}
+  .vpx-in:focus-visible,.vpx-x:focus-visible,#val-parcel-add:focus-visible{outline:2px solid #00B2A9;outline-offset:2px}
+  html.dark #val-parcel-add{color:#5eead4} html.dark .vpx-x:hover{color:#fca5a5;border-color:#fca5a5}
+  .asm-card{background:var(--surface,#fff);border:2px solid #DA291C;border-radius:12px;padding:.8rem .9rem;margin-bottom:.75rem;color:var(--text-1,#111827)}
+  .asm-h{font-size:.92rem;font-weight:800;margin-bottom:.45rem}
+  .asm-sum{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:.35rem .9rem;margin-bottom:.6rem}
+  .asm-line{display:flex;flex-direction:column;font-size:.8rem} .asm-line span{color:var(--text-2,#4b5563);font-size:.7rem;font-weight:700;text-transform:uppercase;letter-spacing:.04em}
+  .asm-note{font-weight:500;color:var(--text-2,#4b5563)}
+  .asm-tw{overflow-x:auto;-webkit-overflow-scrolling:touch;border:1px solid var(--border,#e5e7eb);border-radius:8px}
+  .asm-t{width:100%;border-collapse:collapse;font-size:.76rem;min-width:640px}
+  .asm-t th{text-align:left;background:var(--surface-2,#f3f4f6);color:var(--text-2,#4b5563);font-weight:700;padding:.35rem .45rem;white-space:nowrap}
+  .asm-t td{padding:.32rem .45rem;border-top:1px solid var(--border,#e5e7eb);vertical-align:top}
+  .asm-t tfoot td{background:var(--surface-2,#f3f4f6)}
+  .asm-r{text-align:right;white-space:nowrap} .asm-n{color:var(--text-2,#4b5563);width:1.4rem}
+  .asm-chip{display:inline-block;font-size:.6rem;font-weight:700;padding:.06rem .32rem;border-radius:4px;margin-left:.35rem;background:#d1fae5;color:#065f46;white-space:nowrap}
+  .asm-chip.asm-c-warn{background:#fef3c7;color:#92400e} .asm-chip.asm-c-muted{background:#e5e7eb;color:#374151}
+  html.dark .asm-chip{background:#064e3b;color:#a7f3d0} html.dark .asm-chip.asm-c-warn{background:#78350f;color:#fde68a} html.dark .asm-chip.asm-c-muted{background:#374151;color:#e5e7eb}
+  .asm-warn{margin-top:.5rem;font-size:.76rem;color:#92400e;background:#fef3c7;border-radius:6px;padding:.4rem .55rem}
+  html.dark .asm-warn{color:#fde68a;background:#422006}
+  .asm-foot{font-size:.68rem;color:var(--text-2,#4b5563);margin-top:.5rem;line-height:1.4}
+  .asm-pin span{display:flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:#DA291C;color:#fff;font:700 12px/1 system-ui,sans-serif;border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.4)}
+  @media (pointer:coarse){ .vpx-x{width:44px;height:44px} #val-parcel-add{min-height:44px} }
+  @media (max-width:767px){ .vpx-in{font-size:16px} #val-parcel-extra{order:0} }
+  `;
+  document.head.appendChild(st);
+})();
+/* ===== ASMSR_BLOCK_END ===== */
 
 /* =======================================================
    VIEW: BOARD (KANBAN)
