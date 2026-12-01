@@ -10207,6 +10207,7 @@ const FB = {
   async createTask(data){
     if(_dnmBlocksTask(data)){ console.info('[DNM] skipped marketing task for a Do Not Market property:', data.title); return null; }   // DNM-20261016
     _elcNormTaskDue(data); _elcLlrFix(data);
+    try{ if(data && String(data.assignedTo||'').startsWith('pending_')){ const _r=_pmResolveUid(data.assignedTo); if(_r!==data.assignedTo){ const _p=(allProfiles||{})[_r]||{}; data.assignedTo=_r; if(_p.name) data.assignedToName=_p.name; if(_p.email) data.assignedToEmail=String(_p.email).toLowerCase(); } } }catch(_){}   // ORPHANID-20261201
     const {collection, addDoc} = _fbFns;
     const ref = await addDoc(collection(_fbDb,'tasks'), data);
     // Record the task in the linked property's activity history (so every task tied to a
@@ -62424,9 +62425,10 @@ async function _pmMergeOne(d){
   const patch=_pmPatch(d.p, real);
   await setDoc(doc(_fbDb,'advisorProfiles',d.realUid), {...patch, mergedPendingAt:Date.now()}, {merge:true});
   allProfiles[d.realUid]={...real, ...patch};
-  for(const dd of (allDeals||[])){ const dp=dd&&dd.id?_pmDealPatch(dd,d.pendingId,d.realUid,name,email):null; if(dp) await updateDoc(doc(_fbDb,'deals',dd.id), dp); }
+  for(const dd of (allDeals||[])){ const dp=dd&&dd.id?_pmDealPatch(dd,d.pendingId,d.realUid,name,email):null; if(dp){ await updateDoc(doc(_fbDb,'deals',dd.id), dp); Object.assign(dd, dp); } }
   const ts=await getDocs(query(collection(_fbDb,'tasks'), where('assignedTo','==',d.pendingId)));
   for(const t of ts.docs) await updateDoc(doc(_fbDb,'tasks',t.id), {assignedTo:d.realUid, assignedToName:name, assignedToEmail:email, reassignedFrom:d.pendingId});
+  ((typeof allTasks!=='undefined'&&allTasks)||[]).forEach(t=>{ if(t&&t.assignedTo===d.pendingId) Object.assign(t,{assignedTo:d.realUid, assignedToName:name, assignedToEmail:email, reassignedFrom:d.pendingId}); });   // ORPHANID-20261201
   const es=await getDocs(collection(_fbDb,'eshReports'));
   for(const s of es.docs){ const next=_pmAssignments((s.data()||{}).assignments, d.pendingId, d.realUid, name, email); if(next) await setDoc(doc(_fbDb,'eshReports',s.id), {assignments:next}, {merge:true}); }
   const w=((APP_CONFIG.eshReport||{}).writers)||[];
@@ -62448,18 +62450,39 @@ async function _nflSeedOffice(){
   if(all) await setDoc(ref, {[NFL_SEED.flag]:Date.now()}, {merge:true});
   return n;
 }
+// ORPHANID-20261201 — old invite ids left on tasks / CRM groups / deals after the invite copy was already gone (Bill, Michael, Chris, Jack).
+//   Bill had 37 tasks and 30 private CRM groups on pending_bill_thedirtdog_com — none of it visible to him. Runs in every admin session.
+const PM_STALE_DAYS=30;
+async function _pmOrphanSweep(){
+  const {doc,updateDoc}=_fbFns; const out={tasks:0, cleared:0, groups:0, deals:0}; const now=Date.now();
+  const T=(typeof allTasks!=='undefined'&&allTasks)||[], G=(typeof allCRMGroups!=='undefined'&&allCRMGroups)||[], D=(typeof allDeals!=='undefined'&&allDeals)||[];
+  for(const t of T.slice()){ if(!t||!t.id||!_pmIsPending(t.assignedTo)) continue; const to=_pmResolveUid(t.assignedTo, allProfiles); if(to===t.assignedTo) continue;
+    const p=allProfiles[to]||{}; const patch={assignedTo:to, assignedToName:p.name||t.assignedToName||'', assignedToEmail:_pmLc(p.email||t.assignedToEmail), reassignedFrom:t.assignedTo};
+    if(String(t.status||'pending')==='pending' && now-(+t.createdAt||0) > PM_STALE_DAYS*864e5){   // never delivered and long past due → cleared, not dumped on them
+      patch.status='cancelled'; patch.cancelledAt=now; patch.cancelReason='Never delivered — it sat on an old invite ID'+(t.createdAt?' since '+new Date(+t.createdAt).toLocaleDateString('en-US'):'')+'. Cleared automatically.'; out.cleared++; }
+    try{ await updateDoc(doc(_fbDb,'tasks',t.id), patch); Object.assign(t, patch); out.tasks++; }catch(e){ if(patch.status) out.cleared--; console.warn('[orphanid] task', t.id, e); } }
+  for(const g of G){ const a=g&&g.allowedUsers; if(!g||!g.id||!Array.isArray(a)||!a.some(_pmIsPending)) continue; const next=[...new Set(a.map(u=>_pmResolveUid(u, allProfiles)))]; if(next.length===a.length && next.every((u,i)=>u===a[i])) continue;
+    try{ await updateDoc(doc(_fbDb,'crmGroups',g.id), {allowedUsers:next}); g.allowedUsers=next; out.groups++; }catch(e){ console.warn('[orphanid] group', g.id, e); } }
+  for(const dd of D){ if(!dd||!dd.id) continue; const ids=[dd.advisorUid, dd.coAdvisorUid, ...(dd.coAdvisorUids||[]), ...(dd.coAdvisors||[]).map(c=>c&&c.uid)].filter(_pmIsPending);
+    for(const from of new Set(ids)){ const to=_pmResolveUid(from, allProfiles); if(to===from) continue; const p=allProfiles[to]||{}; const dp=_pmDealPatch(dd, from, to, p.name||'', _pmLc(p.email));
+      if(dp){ try{ await updateDoc(doc(_fbDb,'deals',dd.id), dp); Object.assign(dd, dp); out.deals++; }catch(e){ console.warn('[orphanid] deal', dd.id, e); } } } }
+  if(out.tasks||out.groups||out.deals) console.info('[orphanid]', JSON.stringify(out));
+  return out;
+}
 window._pmSweep=async function(){
   if(typeof DEMO_MODE!=='undefined' && DEMO_MODE) return; if(!currentUser || !currentUser.isAdmin || !_fbDb || !_fbFns || window._pmBusy) return;
   if(!Object.keys(allProfiles||{}).length) return;
-  window._pmBusy=true; const merged=[]; let moved=0;
+  window._pmBusy=true; const merged=[]; let moved=0, orphan={tasks:0,cleared:0,groups:0,deals:0};
   try{
     for(const d of _pmFindDupes(allProfiles)){ try{ await _pmMergeOne(d); merged.push(d.p.name||d.p.email); }catch(e){ console.warn('[pendmerge]', d.pendingId, e); } }
     try{ moved=await _nflSeedOffice(); }catch(e){ console.warn('[nfloffice] seed', e); }
+    try{ orphan=await _pmOrphanSweep(); }catch(e){ console.warn('[orphanid]', e); }   // ORPHANID-20261201
   } finally { window._pmBusy=false; }
   if(merged.length) showToast('Duplicate profile'+(merged.length===1?'':'s')+' merged into the signed-in account: '+merged.join(', '),'success',7000);
   if(moved) showToast(moved+' advisor'+(moved===1?'':'s')+' moved to the North Florida office','success',6000);
-  if(merged.length||moved){ try{ scheduleReRender('profiles'); }catch(_){} }
-  return {merged, moved};
+  if(orphan.tasks||orphan.groups||orphan.deals){ const b=[]; if(orphan.tasks) b.push(orphan.tasks+' task'+(orphan.tasks===1?'':'s')+' moved to the right person'+(orphan.cleared?' ('+orphan.cleared+' old undelivered one'+(orphan.cleared===1?'':'s')+' cleared)':'')); if(orphan.groups) b.push(orphan.groups+' private CRM group'+(orphan.groups===1?'':'s')+' re-linked'); if(orphan.deals) b.push(orphan.deals+' deal'+(orphan.deals===1?'':'s')+' re-linked'); showToast('Old invite IDs merged: '+b.join(' · '),'success',9000); }
+  if(merged.length||moved||orphan.tasks||orphan.groups||orphan.deals){ try{ scheduleReRender('profiles'); }catch(_){} }
+  return {merged, moved, orphan};
 };
 /* ===== NFL_BLOCK_END ===== */
 
