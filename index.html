@@ -30005,8 +30005,9 @@ window._doMergeUsers = async function(){
 };
 
 // ── OFFBOARD-20261130 — "Remove" on 👥 Users is the ONE off-boarding switch (Ryan: a deleted user is removed from everything) ──
-// Remove = ① hand every OPEN deal + open task to someone still here (forced; the successor inherits the departed person's
-// position and commission share on that deal) ② profile flagged removed ③ sign-in blocked (eos/blockedUsers) ④ the public
+// Remove = ① hand every OPEN deal to someone still here (forced; the successor inherits the departed person's
+// position and commission share on that deal). OFFTASK-20261201 (Ryan): their open TASKS are never handed to a picked person —
+// a task goes to another advisor already on its deal, and is deleted when there is none. Deals are never deleted. ② profile flagged removed ③ sign-in blocked (eos/blockedUsers) ④ the public
 // listing pages swap the contact card. CLOSED / lost deals, paid commissions and past sales volume keep the original name.
 // The website feed and the nightly mail services read the same two signals (advisorProfiles.removed + eos/blockedUsers).
 const OB_CLOSED_TASK=['complete','completed','done','cancelled','canceled','dismissed'];
@@ -30055,7 +30056,15 @@ function _obDealAfter(d, from, to){
   out.coAdvisorUids=[...new Set(uids)];
   return out;
 }
-// picks = {def:<uid>, deals:{<dealId>:<uid>}, tasks:<uid>} → every write, with its "before" for Undo. Pure.
+// OFFTASK-20261201 — who inherits a departed person's open task: another advisor ALREADY on that task's deal (the primary, else the
+// first co-advisor), read before any hand-over. Nobody else on the deal, or no deal → null → the task is deleted.
+function _obTaskHeir(t, uid){
+  const d=t && t.dealId && (allDeals||[]).find(x=>x && x.id===t.dealId); if(!d) return null; const blocked=_obBlockedSet();
+  const cand=[d.advisorUid, ...(Array.isArray(d.coAdvisors)?d.coAdvisors.map(c=>c&&c.uid):[]), ...(Array.isArray(d.coAdvisorUids)?d.coAdvisorUids:[])];
+  for(const u of cand){ if(!u || u===uid) continue; const pr=(allProfiles||{})[u]; if(pr && pr.removed) continue; const p=_obPerson(u); if(p.email && blocked.has(p.email)) continue; return p; }
+  return null;
+}
+// picks = {def:<uid>, deals:{<dealId>:<uid>}} → every write, with its "before" for Undo. Pure.
 function _obPlan(uid, picks){
   const from=_obPerson(uid); const W=_obWork(uid); const succ={}; _obSuccessors(uid).forEach(s=>succ[s.uid]=s);
   const missing=[]; const deals=[]; const newPrimary={};
@@ -30063,11 +30072,19 @@ function _obPlan(uid, picks){
     const after=_obDealAfter(d, from, to); const before={}; Object.keys(after).forEach(k=>before[k]=d[k]);   // undefined = the field did not exist (Undo deletes it again)
     after.handedOverFrom={uid:from.uid, name:from.name, toUid:to.uid, at:Date.now(), by:(currentUser&&currentUser.uid)||''}; before.handedOverFrom=d.handedOverFrom;
     newPrimary[d.id]=after.advisorUid||d.advisorUid; deals.push({id:d.id, before, after, to, listingSiteId:d.listingPublished!==false?d.listingSiteId:''}); });
-  const tasks=[]; const tdef=succ[picks.tasks]||succ[picks.def];
-  W.tasks.forEach(t=>{ let to=(t.dealId && newPrimary[t.dealId] && newPrimary[t.dealId]!==uid && (succ[newPrimary[t.dealId]] || (allProfiles[newPrimary[t.dealId]]&&!allProfiles[newPrimary[t.dealId]].removed && _obPerson(newPrimary[t.dealId])))) || tdef;
-    if(!to){ missing.push('task:'+t.id); return; }
-    tasks.push({id:t.id, before:{assignedTo:t.assignedTo, assignedToName:t.assignedToName, assignedToEmail:t.assignedToEmail}, after:{assignedTo:to.uid, assignedToName:to.name, assignedToEmail:to.email}}); });
-  return {from, deals, tasks, missing, closed:W.closed};
+  const tasks=[], drops=[]; const why=from.name+' was removed from Terra — task moved to the other advisor on the deal';
+  W.tasks.forEach(t=>{ const to=_obTaskHeir(t, uid);
+    if(!to){ drops.push({id:t.id, at:(allTasks||[]).indexOf(t), data:{...t}}); return; }   // OFFTASK-20261201: nobody else on the deal / not on a deal → deleted (Undo restores it whole)
+    tasks.push({id:t.id, before:{assignedTo:t.assignedTo, assignedToName:t.assignedToName, assignedToEmail:t.assignedToEmail, reassignedFrom:t.reassignedFrom, reassignedWhy:t.reassignedWhy},
+      after:{assignedTo:to.uid, assignedToName:to.name, assignedToEmail:to.email, reassignedFrom:uid, reassignedWhy:why}}); });
+  return {from, deals, tasks, drops, missing, closed:W.closed};
+}
+async function _obDrop(drops){ for(const x of drops){ await Store.deleteTask(x.id); const i=(allTasks||[]).findIndex(t=>t.id===x.id); if(i>=0) allTasks.splice(i,1); } }
+async function _obUndrop(drops){   // Undo: the deleted tasks come back under their own ids, exactly as they were
+  for(const x of drops.slice().sort((a,b)=>a.at-b.at)){ const {id, ...data}=x.data;
+    if(_fbDb && _fbFns && _fbFns.setDoc){ const {doc,setDoc}=_fbFns; await setDoc(doc(_fbDb,'tasks',id), (typeof sanitizeForFirestore==='function')?sanitizeForFirestore(data):data); }
+    if(!(allTasks||[]).some(t=>t.id===id)) allTasks.splice(Math.max(0,Math.min(x.at<0?allTasks.length:x.at, allTasks.length)), 0, {...x.data}); }
+  if(!_fbDb && drops.length && typeof localStorage!=='undefined' && typeof K==='function'){ try{ localStorage.setItem(K('tasks'), JSON.stringify(allTasks)); }catch(_){} }
 }
 // Is this address still someone's working login (a merged duplicate keeps the kept profile's e-mail)?
 function _obEmailStillActive(email, exceptUid){ const e=String(email||'').toLowerCase(); return !!e && Object.entries(allProfiles||{}).some(([u,p])=>u!==exceptUid && p && !p.removed && String(p.email||'').toLowerCase()===e); }
@@ -30096,22 +30113,22 @@ async function _obRefreshListingSites(deals){
   return n;
 }
 async function _obExecute(uid, picks){
-  const plan=_obPlan(uid, picks); if(plan.missing.length) throw new Error('Pick who takes over every open deal and task first.');
+  const plan=_obPlan(uid, picks); if(plan.missing.length) throw new Error('Pick who takes over every open deal first.');
   const items=[...plan.deals.map(x=>({coll:'deals', id:x.id, before:x.before, after:x.after})), ...plan.tasks.map(x=>({coll:'tasks', id:x.id, before:x.before, after:x.after}))];
   const prof=(allProfiles||{})[uid]||{}; const wasRemoved=!!prof.removed; const wasBlocked=_obBlockedSet().has(plan.from.email);
-  await _obWrite(items, 'after');
-  await Store.saveProfile(uid, {removed:true, removedAt:prof.removedAt||Date.now(), removedBy:prof.removedBy||currentUser.uid, offboardedAt:Date.now(), offboardedBy:currentUser.uid, offboardHandover:{deals:plan.deals.length, tasks:plan.tasks.length}});
+  await _obWrite(items, 'after'); await _obDrop(plan.drops);
+  await Store.saveProfile(uid, {removed:true, removedAt:prof.removedAt||Date.now(), removedBy:prof.removedBy||currentUser.uid, offboardedAt:Date.now(), offboardedBy:currentUser.uid, offboardHandover:{deals:plan.deals.length, tasks:plan.tasks.length, tasksDeleted:plan.drops.length}});
   if(allProfiles[uid]) Object.assign(allProfiles[uid], {removed:true, offboardedAt:Date.now()});
   let blocked=wasBlocked, blockNote='';
   if(!wasBlocked){ if(_obEmailStillActive(plan.from.email, uid)) blockNote='Sign-in not blocked: another active profile uses '+plan.from.email+'.';
     else if(!plan.from.email) blockNote='No e-mail on the profile, so there is no sign-in to block.';
     else { try{ blocked=await _obBlock(plan.from.email, true); }catch(e){ blockNote='Sign-in block failed: '+e.message; } } }
   const sites=await _obRefreshListingSites(plan.deals);
-  const undo=async ()=>{ await _obWrite(items, 'before'); if(!wasRemoved){ await Store.saveProfile(uid, {removed:false, offboardedAt:null}); if(allProfiles[uid]) Object.assign(allProfiles[uid], {removed:false, offboardedAt:null}); }
+  const undo=async ()=>{ await _obWrite(items, 'before'); await _obUndrop(plan.drops); if(!wasRemoved){ await Store.saveProfile(uid, {removed:false, offboardedAt:null}); if(allProfiles[uid]) Object.assign(allProfiles[uid], {removed:false, offboardedAt:null}); }
     if(!wasBlocked && blocked) await _obBlock(plan.from.email, false); await _obRefreshListingSites(plan.deals); };
   return {plan, blocked, blockNote, sites, undo};
 }
-window._obPlan=_obPlan; window._obWork=_obWork; window._obDealAfter=_obDealAfter; window._obSuccessors=_obSuccessors;
+window._obPlan=_obPlan; window._obTaskHeir=_obTaskHeir; window._obWork=_obWork; window._obDealAfter=_obDealAfter; window._obSuccessors=_obSuccessors;
 
 function _obStyles(){
   if(document.getElementById('ob-styles')) return; const st=document.createElement('style'); st.id='ob-styles';
@@ -30143,13 +30160,13 @@ function _obStyles(){
   document.head.appendChild(st);
 }
 function _obOptions(list, sel, placeholder){ return '<option value="">'+_obEsc(placeholder)+'</option>'+list.map(s=>'<option value="'+_obEsc(s.uid)+'"'+(s.uid===sel?' selected':'')+'>'+_obEsc(s.name)+'</option>').join(''); }
-function _obPicks(){ const m=document.getElementById('ob-modal'); if(!m) return {def:'',deals:{},tasks:''}; const p={def:(m.querySelector('#ob-def')||{}).value||'', deals:{}, tasks:(m.querySelector('#ob-tasks')||{}).value||''};
+function _obPicks(){ const m=document.getElementById('ob-modal'); if(!m) return {def:'',deals:{}}; const p={def:(m.querySelector('#ob-def')||{}).value||'', deals:{}};
   m.querySelectorAll('[data-ob-deal]').forEach(s=>{ if(s.value) p.deals[s.getAttribute('data-ob-deal')]=s.value; }); return p; }
 function _obSync(uid, fromDefault){
   const m=document.getElementById('ob-modal'); if(!m) return; const def=(m.querySelector('#ob-def')||{}).value||'';
   if(fromDefault) m.querySelectorAll('[data-ob-deal]').forEach(s=>{ if(!s.dataset.touched) s.value=def; });
   const plan=_obPlan(uid, _obPicks()); const go=m.querySelector('#ob-go'), warn=m.querySelector('#ob-warn'); const left=plan.missing.length;
-  if(go) go.disabled=left>0; if(warn) warn.textContent=left?('Pick who takes over '+left+' more item'+(left===1?'':'s')+' to continue.'):'';
+  if(go) go.disabled=left>0; if(warn) warn.textContent=left?('Pick who takes over '+left+' more propert'+(left===1?'y':'ies')+' to continue.'):'';
 }
 window._obOpen=function(uid){
   if(!currentUser || !currentUser.isAdmin){ showToast('Only an admin can remove a user','error'); return; }
@@ -30157,18 +30174,21 @@ window._obOpen=function(uid){
   _obStyles(); document.getElementById('ob-modal')?.remove();
   const from=_obPerson(uid), W=_obWork(uid), succ=_obSuccessors(uid); const prof=(allProfiles||{})[uid]||{}; const finishing=!!prof.removed;
   const nP=W.open.filter(x=>x.role==='primary').length, nC=W.open.length-nP, any=W.open.length+W.tasks.length>0;
+  const nMove=W.tasks.filter(t=>_obTaskHeir(t, uid)).length, nDel=W.tasks.length-nMove; const first=_obEsc(from.name.split(' ')[0]);   // OFFTASK-20261201
+  const pre=d=>{ const h=_obTaskHeir({dealId:d.id}, uid); return h && succ.some(x=>x.uid===h.uid) ? h.uid : ''; };   // the advisor already on the deal is offered first; Ryan can change it
   const dealRows=W.open.slice().sort((a,b)=>String(a.d.projectName||a.d.propertyAddress||'').localeCompare(String(b.d.projectName||b.d.propertyAddress||''))).map(({d,role})=>
     '<div class="ob-row"><div><strong>'+_obEsc(d.projectName||d.propertyAddress||'Property')+'</strong><small>'+_obEsc(_obStage(d))+' · '+(role==='primary'?'primary advisor':'co-advisor')+(d.projectName&&d.propertyAddress?' · '+_obEsc(d.propertyAddress):'')+'</small></div>'
-    +'<select class="ob-sel" data-ob-deal="'+_obEsc(d.id)+'" aria-label="Who takes over '+_obEsc(d.projectName||d.propertyAddress||'this property')+'" onchange="this.dataset.touched=1;window._obSync(\''+_obEsc(uid)+'\')">'+_obOptions(succ,'','Choose…')+'</select></div>').join('');
+    +'<select class="ob-sel" data-ob-deal="'+_obEsc(d.id)+'" aria-label="Who takes over '+_obEsc(d.projectName||d.propertyAddress||'this property')+'" '+(pre(d)?'data-touched="1" ':'')+'onchange="this.dataset.touched=1;window._obSync(\''+_obEsc(uid)+'\')">'+_obOptions(succ,pre(d),'Choose…')+'</select></div>').join('');
   const ov=document.createElement('div'); ov.id='ob-modal'; ov.className='fixed inset-0 flex items-center justify-center';
   ov.innerHTML='<div class="ob-card" role="dialog" aria-modal="true" aria-labelledby="ob-title"><div class="ob-head"><h2 id="ob-title">'+(finishing?'Finish removing ':'Remove ')+_obEsc(from.name)+' from Terra</h2><button type="button" class="ob-x" aria-label="Close" onclick="document.getElementById(\'ob-modal\').remove()">✕</button></div>'
     +'<div class="ob-body"><p>'+_obEsc(from.name)+(from.email?' ('+_obEsc(from.email)+')':'')+' will be taken out of everything that is still live:</p>'
     +'<ul class="ob-list"><li>Sign-in to Terra is blocked.</li><li>Off the website, advisor lists, scorecards and pickers.</li><li>Their mailbox drops out of the nightly e-mail filing, promise tasks and contact scans.</li>'
-    +(any?'<li>Open deals and tasks go to the people you pick below. Whoever takes a deal takes over '+_obEsc(from.name.split(' ')[0])+'’s seat and commission share on it.</li>':'<li>No open deals or tasks to hand over.</li>')+'</ul>'
+    +(W.open.length?'<li>Open deals go to the people you pick below — no property is ever deleted. Whoever takes a deal takes over '+first+'’s seat and commission share on it.</li>':'')
+    +(W.tasks.length?'<li>Open tasks go to the other advisor already on the deal. Tasks with nobody else on the deal, or not tied to a deal, are deleted.</li>':'')+(any?'':'<li>No open deals or tasks to hand over.</li>')+'</ul>'
     +'<p><strong>Kept as is:</strong> '+(W.closed?W.closed+' closed or lost deal'+(W.closed===1?'':'s')+', ':'')+'paid commissions and past sales volume keep '+_obEsc(from.name.split(' ')[0])+'’s name.</p>'
-    +(any?'<div class="ob-h">Hand over to</div><div class="ob-def"><label for="ob-def"><strong>Everything goes to</strong><br><span style="font-size:.78rem;color:var(--text-2,#4b5563)">Change any single property below.</span></label><select id="ob-def" class="ob-sel" onchange="window._obSync(\''+_obEsc(uid)+'\',true)">'+_obOptions(succ,'','Choose a person…')+'</select></div>':'')
+    +(W.open.length?'<div class="ob-h">Hand over to</div><div class="ob-def"><label for="ob-def"><strong>Every other property goes to</strong><br><span style="font-size:.78rem;color:var(--text-2,#4b5563)">Properties with another advisor already on them start on that advisor. Change any single property below.</span></label><select id="ob-def" class="ob-sel" onchange="window._obSync(\''+_obEsc(uid)+'\',true)">'+_obOptions(succ,'','Choose a person…')+'</select></div>':'')
     +(W.open.length?'<div class="ob-h">'+W.open.length+' open deal'+(W.open.length===1?'':'s')+(nC?' ('+nP+' as primary, '+nC+' as co-advisor)':'')+'</div>'+dealRows:'')
-    +(W.tasks.length?'<div class="ob-h">'+W.tasks.length+' open task'+(W.tasks.length===1?'':'s')+'</div><div class="ob-row"><div>Tasks on a deal follow that deal’s new advisor.<small>Everything else goes to the person on the right.</small></div><select id="ob-tasks" class="ob-sel" aria-label="Who takes the other open tasks" onchange="window._obSync(\''+_obEsc(uid)+'\')">'+_obOptions(succ,'','Same as above')+'</select></div>':'')
+    +(W.tasks.length?'<div class="ob-h">'+W.tasks.length+' open task'+(W.tasks.length===1?'':'s')+'</div><div class="ob-row"><div>'+(nMove?nMove+' go'+(nMove===1?'es':'')+' to the other advisor on the deal. ':'')+(nDel?'<strong>'+nDel+' will be deleted.</strong>':'')+'<small>'+(nDel?'Deleted: tasks on a property where '+first+' was the only advisor, and tasks not tied to a property. Undo brings them back.':'Nothing is deleted.')+'</small></div></div>':'')
     +'</div><div class="ob-foot"><span id="ob-warn" class="ob-warn" role="status"></span><button type="button" class="ob-btn" onclick="document.getElementById(\'ob-modal\').remove()">Cancel</button><button type="button" id="ob-go" class="ob-btn ob-btn--go" onclick="window._obConfirm(\''+_obEsc(uid)+'\',this)">'+(any?'Remove & hand over':'Remove')+'</button></div></div>';
   ov.addEventListener('click',e=>{ if(e.target===ov) ov.remove(); });
   document.body.appendChild(ov); _obSync(uid); (ov.querySelector('#ob-def')||ov.querySelector('#ob-go')).focus();
@@ -30178,7 +30198,7 @@ window._obConfirm=async function(uid, btn){
   const done=(typeof elcBusy==='function')?elcBusy(btn,'Removing…'):()=>{};
   try{
     const r=await _obExecute(uid, _obPicks()); document.getElementById('ob-modal')?.remove();
-    const msg=r.plan.from.name+' removed'+(r.plan.deals.length||r.plan.tasks.length?' — '+r.plan.deals.length+' deal'+(r.plan.deals.length===1?'':'s')+' and '+r.plan.tasks.length+' task'+(r.plan.tasks.length===1?'':'s')+' handed over':'')+(r.blocked?'; sign-in blocked':'')+'.'+(r.blockNote?' '+r.blockNote:'');
+    const nD=r.plan.deals.length, nT=r.plan.tasks.length, nX=r.plan.drops.length; const msg=r.plan.from.name+' removed'+(nD||nT||nX?' — '+[nD?nD+' deal'+(nD===1?'':'s')+' handed over':'', nT?nT+' task'+(nT===1?'':'s')+' moved to the other advisor on the deal':'', nX?nX+' task'+(nX===1?'':'s')+' deleted':''].filter(Boolean).join(', '):'')+(r.blocked?'; sign-in blocked':'')+'.'+(r.blockNote?' '+r.blockNote:'');
     const canUndo=(typeof _elcCanRestore!=='function')||_elcCanRestore()||!_fbDb;
     if(canUndo && typeof showUndoToast==='function') showUndoToast(msg, async ()=>{ try{ await r.undo(); showToast(r.plan.from.name+' restored — deals, tasks and sign-in are back as they were','success'); viewUsers(); }catch(e){ showToast('Undo failed: '+e.message,'error'); } }, 20000);
     else showToast(msg,'success',8000);
