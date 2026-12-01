@@ -15736,7 +15736,7 @@ function _vpOnDealChange(v){ window._vpDealId=v||''; if(v){ const team=_vpDealTe
 function _vpRenderCoAdvisors(){
   const el=document.getElementById('vp-coadv'); if(!el) return;
   const owner=_vpOwnerUid();
-  const advs=getDistinctAdvisors().filter(a=>a.uid!==owner).sort((a,b)=>String(a.name).localeCompare(String(b.name)));
+  const advs=getDistinctAdvisors().filter(a=>a.uid!==owner && !_elcMktInactive(a.uid,a.email)).sort((a,b)=>String(a.name).localeCompare(String(b.name)));   // MKTACTIVE-20261201
   const sel=new Set(window._vpCoAdvisors||[]);
   if(!advs.length){ el.innerHTML='<div class="vp-hint">No other advisors found.</div>'; return; }
   el.innerHTML=advs.map(a=>`<span class="vp-chip ${sel.has(a.uid)?'on':''}" onclick="_vpToggleCo('${a.uid}')">${sel.has(a.uid)?'✓ ':''}${DD.esc(a.name||a.email||a.uid)}</span>`).join('');
@@ -22909,6 +22909,7 @@ function _docAdvList(){
   const push=uid=>{
     if(!uid || seen.has(uid)) return;
     try{ if(typeof _bioIsAdvisorUid==='function' && !_bioIsAdvisorUid(uid)) return; }catch(e){}
+    try{ if(typeof _elcMktInactive==='function' && _elcMktInactive(uid) && !(typeof currentUser!=='undefined'&&currentUser&&currentUser.uid===uid)) return; }catch(e){}   // MKTACTIVE-20261201
     let b=null; try{ b=getAdvisorBio(uid); }catch(e){}
     const name=String((b&&b.name)||'').trim(); if(!name) return;
     seen.add(uid); out.push({uid, name});
@@ -24950,6 +24951,7 @@ function _lsDealAdvisors(deal){
     const em = (email || p.email || '').toLowerCase();
     const name = p.name || fallbackName || em || '';
     if(!name) return;
+    if(typeof _elcMktInactive==='function' && _elcMktInactive(uid, em)) return;   // MKTACTIVE-20261201 — not on the public listing page
     if(out.some(a => a.email === em && em)) return;
     const bb = (typeof getAdvisorBio==='function') ? getAdvisorBio(uid||em) : null;   // ADVBIO-20261006
     out.push({
@@ -29719,6 +29721,7 @@ function viewUsers(){
       roles,
       isAdmin:   roles.includes('admin'),
       hasProfile:!!allProfiles[a.uid],
+      inactive:_elcMktInactive(a.uid, a.email||p.email), lastSignIn:+p.lastSignInAt||0,   // MKTACTIVE-20261201
       dealCount: allDeals.filter(d=>d.advisorUid===a.uid||(d.coAdvisors||[]).some(ca=>ca.uid===a.uid)).length,
     };
   }).sort((a,b)=>{
@@ -29751,10 +29754,11 @@ function viewUsers(){
       : '<button data-uid="'+u.uid+'" onclick="_removeUser(this.dataset.uid)" style="background:#fef2f2;color:var(--brand-red);border:none;border-radius:6px;padding:.3rem .7rem;font-size:.75rem;font-weight:600;cursor:pointer">Remove</button>';
     return '<tr class="hover:bg-gray-50">'
       +'<td class="px-5 py-3"><div class="font-semibold text-gray-800">'+u.name+'</div>'
-      +(u.hasProfile?'':'<div style="font-size:.75rem;color:#f59e0b;margin-top:.1rem">No profile set</div>')+'</td>'
+      +(u.hasProfile?'':'<div style="font-size:.75rem;color:#f59e0b;margin-top:.1rem">No profile set</div>')+_mktUserNote(u)+'</td>'
       +'<td class="px-5 py-3" style="color:#4b5563">'+u.email+'</td>'
       +'<td class="px-4 py-3" style="color:#4b5563">'+(u.office||'&mdash;')+'</td>'
       +'<td class="px-4 py-3">'+roleBadges(u.roles)+'</td>'
+      +_mktUserCell(u)   // MKTACTIVE-20261201
       +'<td class="px-4 py-3" style="color:#4b5563">'+u.dealCount+'</td>'
       +'<td class="px-4 py-3 text-right"><div style="display:flex;gap:.5rem;justify-content:flex-end">'+editBtn+' '+fixDealsBtn+' '+removeBtn+'</div></td>'
       +'</tr>';
@@ -29806,6 +29810,7 @@ function viewUsers(){
       +'</div>'
     +'</div>'
 
+    +_mktUsersNoteHtml()   // MKTACTIVE-20261201
     // Users table
     +'<div style="background:#fff;border-radius:1rem;border:1px solid #e5e7eb;overflow:hidden">'
       +'<table style="width:100%;font-size:.875rem;border-collapse:collapse">'
@@ -29814,6 +29819,7 @@ function viewUsers(){
           +'<th style="padding:.75rem 1.25rem;font-size:.75rem;font-weight:600;color:#6b7280;text-transform:uppercase;letter-spacing:.05em">Email</th>'
           +'<th style="padding:.75rem 1rem;font-size:.75rem;font-weight:600;color:#6b7280;text-transform:uppercase;letter-spacing:.05em">Office</th>'
           +'<th style="padding:.75rem 1rem;font-size:.75rem;font-weight:600;color:#6b7280;text-transform:uppercase;letter-spacing:.05em">Roles</th>'
+          +'<th style="padding:.75rem 1rem;font-size:.75rem;font-weight:600;color:#6b7280;text-transform:uppercase;letter-spacing:.05em" title="Active = shown on marketing materials">Active</th>'
           +'<th style="padding:.75rem 1rem;font-size:.75rem;font-weight:600;color:#6b7280;text-transform:uppercase;letter-spacing:.05em">Deals</th>'
           +'<th style="padding:.75rem 1rem;font-size:.75rem;font-weight:600;color:#6b7280;text-transform:uppercase;letter-spacing:.05em;text-align:right">Actions</th>'
         +'</tr></thead>'
@@ -30251,7 +30257,7 @@ window.sendInvite = async function(){
   if(_invDupe){ showToast('A user with that email already exists: '+((_invDupe.name)||email),'error'); return; }
   try {
     await Store.saveProfile('pending_'+email.replace(/[^a-z0-9]/gi,'_'),
-      {name, email, office, roles, pending:true, invitedAt:Date.now()});
+      {name, email, office, roles, pending:true, invitedAt:Date.now(), mktInactive:true, mktStatusAt:Date.now(), mktStatusBy:'invite'});   // MKTACTIVE-20261201 — every new user starts inactive
   } catch(e){ console.warn('Could not save pending profile:', e); }
   const dashUrl = window.location.href.split('?')[0];
   const roleLabel = roles.map(r=>r.charAt(0).toUpperCase()+r.slice(1)).join(', ');
@@ -53551,7 +53557,7 @@ function _mrAdvisorsOf(d){
       bio:(b&&b.bio)||(typeof ADVISOR_BIOS!=='undefined' && ADVISOR_BIOS[(email||p.email||'').toLowerCase()])||''}); };
   push(d.advisorUid, d.advisorName, d.advisorEmail);
   (d.coAdvisors||[]).forEach(c=>push(c.uid,c.name,c.email));
-  return out;
+  return (typeof _mktSoft==='function') ? _mktSoft(out) : out;   // MKTACTIVE-20261201 — an inactive advisor comes off when someone else is on the listing
 }
 // Owner candidates = CRM contacts linked to the deal + the card's own contact.
 function _mrRecipientCandidates(d){
@@ -58014,7 +58020,7 @@ window._mbMarketingBlock=function(deal){
 };
 
 /* ---- composer ---- */
-function _mbAdvisorFor(deal){ const a=_mrAdvisorsOf(deal)[0]||{}; return {name:a.name||deal.advisorName||'', email:a.email||(deal.advisorEmail||'').toLowerCase(), phone:a.phone||'', designations:a.designations||'', title:a.title||'', headshot:a.headshotUrl||''}; }
+function _mbAdvisorFor(deal){ const a=_mrAdvisorsOf(deal)[0]||{}; if(_elcMktInactive(a.uid||deal.advisorUid, a.email||deal.advisorEmail)) return {name:'Eshenbaugh Land Company', email:'', phone:'813-287-8787', designations:'', title:'', headshot:''}; /* MKTACTIVE-20261201 */ return {name:a.name||deal.advisorName||'', email:a.email||(deal.advisorEmail||'').toLowerCase(), phone:a.phone||'', designations:a.designations||'', title:a.title||'', headshot:a.headshotUrl||''}; }
 /* EBLASTAERIAL-20261019 — the composer pulls the listing's aerial(s) with parcel lines (image files on the deal or the
    listing website, or one Terra draws from the parcel boundary on Esri imagery), shows acreage + zoning, the property
    highlights, and links to the property website to drive traffic. Pictures: tick up to 5, first ticked = big hero,
@@ -60244,7 +60250,7 @@ function _llrAutoTitle(d){ const a=_llrAcres(d), c=_llrCity(d); if(a&&c) return 
 function _llrTitle(d){ return String(d.llrTitle||'').trim()||_llrAutoTitle(d); }
 function _llrAddress(d){ const o=String(d.llrAddress||'').trim(); if(o) return o; const s=_llrStreet(d); return (s&&s!==_llrTitle(d))?s:''; }
 function _llrZoning(d){ const z=String(d.zoning||'').trim(); return z?('Zoned '+z.replace(/^zoned\s+/i,'')):''; }
-function _llrAdvisors(d){ return _mrAdvisorsOf(d).filter(a=>a.name); }
+function _llrAdvisors(d){ return _mktActiveOnly(_mrAdvisorsOf(d)).filter(a=>a.name); }   // MKTACTIVE-20261201
 function _llrPriceInfo(d){
   const many=_llrAdvisors(d).length>1; const contact='Contact Advisor'+(many?'s':'')+' for Pricing';
   const o=String(d.llrPriceText||'').trim();
@@ -60279,7 +60285,7 @@ function _llrPhoto(d){ return String(d.llrPhotoUrl||'').trim()||((_llrPhotoCandi
 const LLR_OFFICES=[['','Company-wide'],['Tampa','Tampa advisors'],['Orlando','Orlando advisors'],['North Florida','North Florida advisors']];   // NFLOFFICE-20261201
 // LLRADV-20261117 — run by advisor (primary or co-advisor on the card)
 function _llrMyUid(){ try{ return (currentUser&&currentUser.uid)||''; }catch(_){ return ''; } }
-function _llrAdvisorList(){ let L=[]; try{ L=(typeof _bioAdvisorList==='function'?_bioAdvisorList():[]).filter(b=>b&&b.uid&&b.name&&!String(b.name).includes('@')); }catch(_){ L=[]; }
+function _llrAdvisorList(){ let L=[]; try{ L=(typeof _mktAdvisorList==='function'?_mktAdvisorList():(typeof _bioAdvisorList==='function'?_bioAdvisorList():[])).filter(b=>b&&b.uid&&b.name&&!String(b.name).includes('@')); }catch(_){ L=[]; }
   const me=_llrMyUid(); if(me && !L.some(b=>b.uid===me)){ const p=(allProfiles&&allProfiles[me])||{}; L.unshift({uid:me, name:p.name||(currentUser&&currentUser.name)||'Me', email:(currentUser&&currentUser.email)||''}); }
   return L; }
 function _llrAdvisorName(uid){ if(!uid) return ''; const b=_llrAdvisorList().find(x=>x.uid===uid); return (b&&b.name)||((allProfiles&&allProfiles[uid]&&allProfiles[uid].name)||''); }
@@ -60472,7 +60478,7 @@ function _llrRowHtml(r, canEdit){
       <div class="llr-sub">${link?`<a href="${_mrEsc(link)}" target="_blank" rel="noopener" style="color:var(--brand-teal);font-weight:600">${_mrEsc(_mrLinkHost(link)||'link')} ↗</a>`:'no link yet'}</div></td>
     <td style="min-width:120px">${issues}</td></tr>`;
 }
-function _llrDirPages(){ try{ const L=(typeof _bioAdvisorList==='function'?_bioAdvisorList():[]); if(!L.length) return 0; const o=L.filter(b=>/orlando/i.test(b.office||'')).length, t=L.length-o; const cols=Math.ceil(t/11)+Math.ceil(o/11); return Math.max(1,Math.ceil(cols/3)); }catch(_){ return 1; } }
+function _llrDirPages(){ try{ const L=(typeof _mktAdvisorList==='function'?_mktAdvisorList():(typeof _bioAdvisorList==='function'?_bioAdvisorList():[])); if(!L.length) return 0; const o=L.filter(b=>/orlando/i.test(b.office||'')).length, t=L.length-o; const cols=Math.ceil(t/11)+Math.ceil(o/11); return Math.max(1,Math.ceil(cols/3)); }catch(_){ return 1; } }
 function _llrSoldDate(ts){ const d=new Date(ts); return (d.getMonth()+1)+'-'+d.getDate()+'-'+String(d.getFullYear()).slice(2); }
 function viewLandListingReport(){
   _llrInjectStyles();
@@ -60833,7 +60839,7 @@ async function _llrBuild(progress, opts){
   const rowsH=Math.ceil(cats.length/perRow)*(th+gap);
   const extra=[]; if(firstPage.featured) extra.push(['Featured Properties',firstPage.featured]); if(firstPage.uc) extra.push(['Under Contract',firstPage.uc]); if(firstPage.sold) extra.push([_llrSectionTitle('sold'),firstPage.sold]);
   { const pp=Object.keys(firstPage).filter(_llrIsPastSec).map(k=>firstPage[k]); if(pp.length) extra.push(['Past Closings',Math.min.apply(null,pp)]); }   // LLRPAST-20261201
-  if(st.includeDir && (typeof _bioAdvisorList==='function') && _bioAdvisorList().length) extra.push(['Our Advisors',dirPage]);
+  if(st.includeDir && (typeof _mktAdvisorList==='function') && _mktAdvisorList().length) extra.push(['Our Advisors',dirPage]);
   if(mapPages) extra.unshift(['Listings Map',mapPage]);   // LLRMAP-20261117
   if(extra.length){
     F('s'); const sep='     '; const full=extra.map(e=>e[0]+' ›').join(sep); let lfs=10; while(lfs>7 && doc.getStringUnitWidth(full)*lfs>W-70) lfs-=0.25;   /* LLRPAST-20261201 — one more link: shrink to fit the page */ doc.setFontSize(lfs); let cx=(W-doc.getStringUnitWidth(full)*lfs)/2; const ly=424+rowsH+18;
@@ -60910,7 +60916,7 @@ async function _llrBuild(progress, opts){
   /* advisor directory — 👤 Bio photos (LLR2-20261116) */
   let closed=false; const TOP2=126;
   if(st.includeDir && !opts.skipDir){
-    let list=(typeof _bioAdvisorList==='function'?_bioAdvisorList():[]).filter(b=>b&&b.name&&!String(b.name).includes('@'));
+    let list=(typeof _mktAdvisorList==='function'?_mktAdvisorList():(typeof _bioAdvisorList==='function'?_bioAdvisorList():[])).filter(b=>b&&b.name&&!String(b.name).includes('@'));
     if(st.office) list=list.filter(b=>_llrOfficeOf(b.uid,b.email)===st.office);
     if(st.advisor) list=list.filter(b=>b.uid===st.advisor);   // LLRADV-20261117 — advisor run: only that advisor's page
     if(list.length){
@@ -61575,11 +61581,11 @@ async function _eshSaveArticle(id, patch){
 function _eshRuleHint(e){ return /permission|insufficient/i.test(String(e&&e.message||e))?' — the Firestore rule for eshReports isn’t published yet (see docs/esh-report-firestore-rules.md)':''; }
 
 /* ---------- advisors ---------- */
-function _eshAdvisors(){ const L=(typeof _bioAdvisorList==='function'?_bioAdvisorList():[]).filter(b=>b&&b.uid&&b.name&&!String(b.name).includes('@'));
+function _eshAdvisors(){ const L=(typeof _mktAdvisorList==='function'?_mktAdvisorList():(typeof _bioAdvisorList==='function'?_bioAdvisorList():[])).filter(b=>b&&b.uid&&b.name&&!String(b.name).includes('@'));
   // ESHTASK-20261201 — one row per person: an invite copy is hidden when the same e-mail has a signed-in profile (a task sent to the invite copy never arrives)
   const lc=x=>String(x||'').toLowerCase(); const real=new Set(L.filter(b=>!String(b.uid).startsWith('pending_')).map(b=>lc(b.email)).filter(Boolean));
   return L.filter(b=>!(String(b.uid).startsWith('pending_') && real.has(lc(b.email)))); }
-function _eshPeople(){ const m=new Map(); _eshAdvisors().forEach(b=>m.set(b.uid,b)); Object.entries(allProfiles||{}).forEach(([uid,p])=>{ if(p&&!p.removed&&p.name&&!m.has(uid)&&/@thedirtdog\.com$/i.test(p.email||'')){ const b=_eshBio(uid); if(b.name) m.set(uid,b); } }); return [...m.values()].sort((a,b)=>a.name.localeCompare(b.name)); }   // authors can be staff too (e.g. market intel)
+function _eshPeople(){ const m=new Map(); _eshAdvisors().forEach(b=>m.set(b.uid,b)); Object.entries(allProfiles||{}).forEach(([uid,p])=>{ if(p&&!p.removed&&p.name&&!m.has(uid)&&/@thedirtdog\.com$/i.test(p.email||'')&&(typeof _elcMktInactive!=='function'||!_elcMktInactive(uid,p.email))){ const b=_eshBio(uid); if(b.name) m.set(uid,b); } }); return [...m.values()].sort((a,b)=>a.name.localeCompare(b.name)); }   // authors can be staff too (e.g. market intel)
 function _eshBio(uid){ try{ return getAdvisorBio(uid)||{}; }catch(_){ return {}; } }
 function _eshByline(a){ const b=_eshBio(a.authorUid); const n=a.authorName||b.name||''; return n?('By '+(b.designationsStr?n+', '+b.designationsStr:n)):''; }
 
@@ -62506,6 +62512,119 @@ window._pmSweep=async function(){
 };
 /* ===== NFL_BLOCK_END ===== */
 
+/* ===== MKTACTIVE_BLOCK_START — MKTACTIVE-20261201 (Ryan, 2026-12-01) =====
+   "I want to be able to make users inactive by a checkbox … Being inactive means she isn't shown on any marketing
+    materials such as Eshenbaugh Report, land listings, cobroker, website, etc. This is a status that all new users
+    should automatically start in until they log in and we move them to active."
+   ONE flag on the profile — advisorProfiles/{uid}.mktInactive === true — set from the Active checkbox on 👥 Users.
+     · Inactive ≠ Removed: an inactive person still signs in, keeps deals, tasks, pay and scorecards. Only marketing hides them.
+     · Every invite starts inactive; someone who signs in with no invite starts inactive; signing in never activates anyone —
+       an admin ticks Active.
+     · Marketing rosters read _mktAdvisorList() (Eshenbaugh Report, Land Listings Report); per-listing advisor lines drop an
+       inactive advisor (LLR, e-blast, social caption, listing web page, OM / proposal / video-proposal pickers). When the
+       inactive person is the ONLY advisor on a listing the piece goes out under the company name; the owner's monthly report
+       (client mail, not marketing) still comes from them so it can be sent. */
+function _mktLc(s){ return String(s||'').trim().toLowerCase(); }
+function _mktEsc(s){ return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+// Is this person (uid and/or e-mail) inactive for marketing? An invite copy defers to the signed-in profile for the same e-mail.
+function _elcMktInactive(uid, email){
+  const P=(typeof allProfiles!=='undefined'&&allProfiles)||{};
+  let u=String(uid||''); if(u.includes('@')){ if(!email) email=u; u=''; }
+  try{ if(u && typeof _pmResolveUid==='function') u=_pmResolveUid(u,P); }catch(_){}
+  if(u && P[u] && !P[u].removed) return P[u].mktInactive===true;
+  const e=_mktLc(email||(u&&P[u]&&P[u].email)); if(!e) return false;
+  const hits=Object.entries(P).filter(([id,p])=>p&&!p.removed&&_mktLc(p.email)===e); if(!hits.length) return false;
+  const real=hits.filter(([id])=>!String(id).startsWith('pending_'));
+  return (real.length?real:hits).some(([,p])=>p.mktInactive===true);
+}
+// The advisor roster for anything that leaves the building.
+function _mktAdvisorList(){ return (typeof _bioAdvisorList==='function'?_bioAdvisorList():[]).filter(b=>b && !_elcMktInactive(b.uid,b.email)); }
+// Advisors of a listing with inactive people taken off (may be empty → the piece prints the company).
+function _mktActiveOnly(list){ return (list||[]).filter(a=>a && !_elcMktInactive(a.uid,a.email)); }
+// Same, but never empty-handed: when the only advisor is inactive, keep them (used where a sender is required).
+function _mktSoft(list){ const act=_mktActiveOnly(list); return (act.length||!(list||[]).length)?act:list; }
+// Lead advisor to print on an e-blast / social post: {} when the lead is inactive and nobody else is on the listing.
+function _mktLead(deal){ const a=((typeof _mrAdvisorsOf==='function'?_mrAdvisorsOf(deal):[])[0])||{};
+  return _elcMktInactive(a.uid||(deal&&deal.advisorUid), a.email||(deal&&deal.advisorEmail)) ? {} : a; }
+function _mktSoloListings(uid){ try{ return (allDeals||[]).filter(d=>d && d.advisorUid===uid && !((d.coAdvisors||[]).length) && !((d.coAdvisorUids||[]).length) && (typeof _mrIsActiveListing!=='function' || _mrIsActiveListing(d))).length; }catch(_){ return 0; } }
+window._elcMktInactive=_elcMktInactive; window._mktAdvisorList=_mktAdvisorList;
+
+/* ---- 👥 Users: the Active checkbox ---- */
+function _mktStyles(){ try{ if(document.getElementById('mkt-styles')) return; const st=document.createElement('style'); st.id='mkt-styles';
+  st.textContent='.mkt-act{display:inline-flex;align-items:center;gap:.45rem;min-height:44px;padding:0 .25rem;cursor:pointer;font-size:.75rem;font-weight:700;color:var(--text-2,#4b5563);white-space:nowrap}'
+    +'.mkt-act input{width:1.2rem;height:1.2rem;cursor:pointer;accent-color:var(--brand-teal,#00b2a9)}'
+    +'.mkt-act input:focus-visible{outline:3px solid var(--brand-teal,#00b2a9);outline-offset:2px}'
+    +'.mkt-pill{display:inline-block;margin-top:.25rem;padding:.15rem .55rem;border-radius:99px;font-size:.7rem;font-weight:700;background:#fef3c7;color:#92400e}'
+    +'html.dark .mkt-pill{background:#4a3a12;color:#fde68a}'
+    +'.mkt-sub{font-size:.72rem;color:var(--text-2,#4b5563);margin-top:.15rem}'
+    +'.mkt-note{font-size:.8rem;color:var(--text-2,#4b5563);border:1px solid var(--border,#e5e7eb);background:var(--surface-1,#f9fafb);border-radius:10px;padding:.6rem .85rem;margin-bottom:.9rem;line-height:1.45}'
+    +'.mkt-note b{color:var(--text-1,#1f2937)}';
+  document.head.appendChild(st); }catch(_){} }
+function _mktUsersNoteHtml(){ _mktStyles(); let n=0; try{ n=Object.entries(allProfiles||{}).filter(([id,p])=>p&&!p.removed&&p.mktInactive===true).length; }catch(_){}
+  return '<div class="mkt-note"><b>Active</b> = shown on marketing materials — Eshenbaugh Report, Land Listings Report, e-blasts, social posts, listing pages, OMs / proposals and the website. '
+    +'Un-tick to take someone off all of them; they can still sign in and work. New users start inactive until you tick Active.'
+    +(n?' <b>'+n+' inactive now.</b>':'')+'</div>'; }
+function _mktUserCell(u){ const nm=_mktEsc(u.name||u.email||'this user');
+  return '<td class="px-4 py-3"><label class="mkt-act" title="'+(u.inactive?'Inactive — not shown on any marketing material. Tick to make active.':'Active — shown on marketing materials. Un-tick to take off all of them.')+'">'
+    +'<input type="checkbox"'+(u.inactive?'':' checked')+' data-uid="'+_mktEsc(u.uid)+'" onchange="window._mktSetActive(this.dataset.uid,this.checked,this)" aria-label="Active on marketing materials — '+nm+'"/>'
+    +'<span>'+(u.inactive?'Inactive':'Active')+'</span></label></td>'; }
+function _mktUserNote(u){ if(!u || !u.inactive) return '';
+  let when=''; try{ when=u.lastSignIn?new Date(u.lastSignIn).toLocaleDateString('en-US',{month:'short',day:'numeric'}):''; }catch(_){}
+  return '<div><span class="mkt-pill">Inactive — not on marketing</span></div><div class="mkt-sub">'+(when?'Signed in '+when+' — tick Active when ready':'Has not signed in yet')+'</div>'; }
+window._mktSetActive=async function(uid, on, el){
+  const back=()=>{ if(el) el.checked=!on; };
+  if(!uid) return back();
+  if(!(currentUser && currentUser.isAdmin)){ showToast('Only an admin can change who is active','warning'); return back(); }
+  const P=allProfiles||{}; const prevInactive=!!(P[uid] && P[uid].mktInactive===true);
+  const name=(P[uid]&&(P[uid].name||P[uid].email))||'This user';
+  const write=async(inactive)=>{ const patch={mktInactive:!!inactive, mktStatusAt:Date.now(), mktStatusBy:currentUser.uid};
+    await Store.saveProfile(uid, patch); allProfiles[uid]=Object.assign({}, allProfiles[uid]||{}, patch); };
+  const redraw=()=>{ try{ if(typeof currentView!=='undefined' && currentView==='users' && typeof viewUsers==='function') viewUsers(); }catch(_){} };
+  if(el) el.disabled=true;
+  try{
+    await write(!on);
+    const solo=on?0:_mktSoloListings(uid);
+    const msg=on ? '✅ '+name+' is active — shown on marketing materials'
+      : '🙈 '+name+' is inactive — off all marketing materials'+(solo?' · only advisor on '+solo+' active listing'+(solo===1?'':'s')+' (those go out under the company name)':'');
+    const undo=async()=>{ try{ await write(prevInactive); redraw(); showToast('Undone','success'); }catch(e){ showToast('Could not undo: '+(e.message||e),'error'); } };
+    if(typeof showUndoToast==='function') showUndoToast(msg, undo); else showToast(msg,'success');
+  }catch(e){ back(); showToast('Could not save: '+((e&&e.message)||e),'error'); }
+  finally{ if(el) el.disabled=false; redraw(); }
+};
+
+/* ---- new users start inactive ---- */
+// A first sign-in with no profile yet (no invite) → inactive. Runs before the sign-in stamp creates the profile.
+async function _mktNewUserCheck(){
+  if(window._mktNewChecked) return; window._mktNewChecked=true;
+  if((typeof DEMO_MODE!=='undefined' && DEMO_MODE) || !_fbDb || !currentUser || !currentUser.uid) return;
+  const {doc, getDoc}=_fbFns; const snap=await getDoc(doc(_fbDb,'advisorProfiles',currentUser.uid));
+  const d=snap.exists()?(snap.data()||{}):null;
+  if(d && (d.mktInactive!==undefined || d.lastSignInAt || d.name || d.roles || d.tiers)) return;   // an existing person, or an invite already carried the flag over
+  const patch={mktInactive:true, mktStatusAt:Date.now(), mktStatusBy:'first-sign-in'};
+  await Store.saveProfile(currentUser.uid, patch); allProfiles[currentUser.uid]=Object.assign({}, allProfiles[currentUser.uid]||{}, patch);
+}
+{ const _stamp0=window._elcStampSignIn;
+  window._elcStampSignIn=function(){ const go=()=>{ try{ return _stamp0 && _stamp0(); }catch(_){} };
+    let p; try{ p=_mktNewUserCheck(); }catch(_){ p=null; }
+    if(p && p.then) p.catch(e=>console.warn('[mktactive] first sign-in check', e)).then(go); else go(); }; }
+// One time: Kaitlyn Smith starts inactive (Ryan, 2026-12-01). Only while her flag has never been set, so ticking Active later sticks.
+const MKT_SEED_INACTIVE=['kaitlyn@thedirtdog.com'];
+async function _mktSeed(){
+  if(!(currentUser && currentUser.isAdmin) || (typeof DEMO_MODE!=='undefined' && DEMO_MODE)) return 0;
+  let n=0;
+  for(const [uid,p] of Object.entries(allProfiles||{})){
+    if(!p || p.removed || p.mktInactive!==undefined || !MKT_SEED_INACTIVE.includes(_mktLc(p.email))) continue;
+    const patch={mktInactive:true, mktStatusAt:Date.now(), mktStatusBy:'MKTACTIVE-20261201'};
+    await Store.saveProfile(uid, patch); allProfiles[uid]=Object.assign({}, allProfiles[uid], patch); n++;
+  }
+  if(n){ try{ if(typeof currentView!=='undefined' && currentView==='users' && typeof viewUsers==='function') viewUsers(); }catch(_){} }
+  return n;
+}
+window._mktSeed=_mktSeed;
+{ const _pm0=window._pmSweep;   // rides the admin-session sweep that already runs 12 s after the first full load
+  window._pmSweep=async function(){ try{ await _mktSeed(); }catch(e){ console.warn('[mktactive] seed', e); } return _pm0 ? _pm0.apply(this, arguments) : undefined; }; }
+/* ===== MKTACTIVE_BLOCK_END ===== */
+
 /* =======================================================
    🔗 PORTAL LINKS IMPORT — marker PORTALLINKS-20261008
    Fills deal.reportLinks[] ("WHERE THE PROPERTY IS LISTED" on the monthly
@@ -62616,13 +62735,13 @@ function _spPhotoCandidates(deal){
   return out;
 }
 function _spDefaultCaption(deal){
-  const adv=_mrAdvisorsOf(deal)[0]||{};
+  const adv=_mktLead(deal);   // MKTACTIVE-20261201
   const bits=[]; if(deal.acreage) bits.push(Number(deal.acreage).toLocaleString('en-US',{maximumFractionDigits:2})+'± acres'); if(deal.county) bits.push(deal.county+' County'); if(deal.zoning) bits.push('zoned '+deal.zoning); if(deal.landType) bits.push(deal.landType);
   const price=_mrDealPrice(deal);
   return 'NEW LISTING — '+_mrDealName(deal)+'\n'+_mrDealAddr(deal)+(bits.length?'\n'+bits.join(' · '):'')+(price?'\nAsking '+_mrFmtMoney(price):'')+'\n\nContact '+(adv.name||'Eshenbaugh Land Company')+(adv.phone?' · '+adv.phone:'')+'\n'+_spLinkFor(deal)+'\n\n#LandForSale #FloridaLand #TampaBay #EshenbaughLandCompany';
 }
 async function _spAiCaption(deal){
-  const adv=_mrAdvisorsOf(deal)[0]||{};
+  const adv=_mktLead(deal);   // MKTACTIVE-20261201
   const sys='You write social media captions for Eshenbaugh Land Company, a Florida land brokerage. Write ONE caption (60-110 words) announcing a new land listing, suitable for both a Facebook Page and a LinkedIn Company Page: a strong first line, 2-3 concrete facts (only facts given), a call to action naming the advisor, then the link on its own line, then 3-5 hashtags on the last line. Plain text, at most 2 emojis, no markdown, no invented numbers.';
   const user='Property: '+_mrDealName(deal)+'\nAddress: '+_mrDealAddr(deal)+'\nAcreage: '+(deal.acreage||'n/a')+'\nCounty: '+(deal.county||'n/a')+'\nZoning: '+(deal.zoning||'n/a')+'\nLand type: '+(deal.landType||'n/a')+'\nAsking price: '+(_mrFmtMoney(_mrDealPrice(deal))||'call for details')+'\nHighlights / notes: '+String(deal.highlights||deal.description||deal.notes||'').replace(/\s+/g,' ').slice(0,600)+'\nAdvisor: '+(adv.name||'')+(adv.phone?' '+adv.phone:'')+'\nLink: '+_spLinkFor(deal);
   const txt=await leadAI(sys,user,500); return txt.trim();
