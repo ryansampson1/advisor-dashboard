@@ -9915,8 +9915,11 @@ const FB = {
       if(!realSnap.exists()){
         const data={...pendingSnap.data()}; delete data.pending; delete data.invitedAt;
         await setDoc(fbDoc(_fbDb,'advisorProfiles',uid), data, {merge:true});
+      } else {   // PENDMERGE-20261201 — sign-in created the profile first: fold in what the invite knows (role, office, splits); the signed-in values win
+        const add=_pmPatch(pendingSnap.data()||{}, realSnap.data()||{});
+        if(Object.keys(add).length) await setDoc(fbDoc(_fbDb,'advisorProfiles',uid), add, {merge:true});
       }
-      await deleteDoc(fbDoc(_fbDb,'advisorProfiles',pendingKey));
+      await deleteDoc(fbDoc(_fbDb,'advisorProfiles',pendingKey)).catch(e=>console.info('[pending-migrate] invite copy left for an admin session to remove', e&&e.code));   // PENDMERGE-20261201 — only an admin may delete it
       const dealsSnap = await getDocs(collection(_fbDb,'deals'));
       for(const d of dealsSnap.docs){
         const dd=d.data(); const patch={}; let changed=false;
@@ -10165,6 +10168,7 @@ const FB = {
       // once per session, after the first full load (elc-v423).
       if(isAdmin && !window._taDupeSweepDone){
         window._taDupeSweepDone = true;
+        setTimeout(()=>{ try{ window._pmSweep && window._pmSweep(); }catch(e){ console.warn('[pendmerge]',e); } }, 12000);   // PENDMERGE-20261201 + NFLOFFICE-20261201
         setTimeout(()=>{ try{ window._taCleanupDuplicateTasks && window._taCleanupDuplicateTasks(); }catch(e){ console.warn('[taDupeSweep]',e); } }, 6000);
         // Same idea for the retired pipeline rows — clear the ones already on the
         // board, staggered so the two undo toasts don't collide (elc-v487).
@@ -11028,7 +11032,7 @@ function getAssignableUsers(){
 function dealOffice(deal){ return allProfiles[deal.advisorUid]?.office || 'Unknown'; }
 
 // Returns all distinct office names across loaded deals
-function allOffices(){ return [...new Set(allDeals.map(dealOffice))].filter(Boolean).sort(); }
+function allOffices(){ return [...new Set([...allDeals.map(dealOffice), ..._elcProfileOffices()])].filter(Boolean).sort(); }   // NFLOFFICE-20261201 — an office with no deals yet (North Florida) is still an office
 
 // Returns the correct deal set for the current user:
 //   admin (full view) → all deals
@@ -11779,7 +11783,7 @@ function _elcSalesVolSection(advisors){
   const _svOffs = _svOffices(), _svSel = _svCurrentOffice();   // SVOFFICE-20261119
   if(_svSel!=='both') advisors = (advisors||[]).filter(a=>String((allProfiles||{})[a.uid]?.office||'').trim()===_svSel);
   const _svBtn = (v,l) => `<button type="button" onclick="_svSetOffice('${String(v).replace(/'/g,"\\'")}')" aria-pressed="${_svSel===v}" class="px-3 py-1.5 text-xs font-semibold rounded-full border" style="min-height:32px;${_svSel===v?'background:var(--brand-teal);color:#fff;border-color:var(--brand-teal)':''}">${l}</button>`;
-  const _svBar = _svOffs.length>1 ? `<div class="px-5 py-2.5 border-b flex items-center gap-2 flex-wrap" role="group" aria-label="Office"><span class="text-xs font-semibold text-gray-500 uppercase tracking-wide mr-1">Office</span>${_svOffs.map(o=>_svBtn(o,o)).join('')}${_svBtn('both','Both')}</div>` : '';
+  const _svBar = _svOffs.length>1 ? `<div class="px-5 py-2.5 border-b flex items-center gap-2 flex-wrap" role="group" aria-label="Office"><span class="text-xs font-semibold text-gray-500 uppercase tracking-wide mr-1">Office</span>${_svOffs.map(o=>_svBtn(o,o)).join('')}${_svBtn('both',_svOffs.length>2?'All':'Both')}</div>` : '';
   const src = (typeof _payLadderDeals==='function') ? _payLadderDeals() : allDeals;   // company feed when a manager's own list is partial
   const sv = _elcSalesVolume(src, year);
   const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -14276,7 +14280,7 @@ function viewCompliance(){
           <p class="text-sm text-gray-500 mt-1">Is Terra up to date? Target ${window._CMP.target}+; under ${window._CMP.ladder} starts the escalation ladder. Weekly checks use ${_cmpWeekLbl(lastWk)}. Lowest scores first.${loading?' <span style="color:#b45309">Checking deal activity…</span>':''}</p></div>
         ${isAdm ? `<label class="cmp-filter">Office
           <select onchange="_cmpSetOffice(this.value)" aria-label="Office filter">
-            <option value="both" ${office==='both'?'selected':''}>Both</option>
+            <option value="both" ${office==='both'?'selected':''}>${_elcBothLbl()}</option>
             ${offices.map(o => `<option value="${_cmpEsc(o)}" ${office===o?'selected':''}>${_cmpEsc(o)}</option>`).join('')}
           </select></label>` : `<span class="cmp-office-tag">${_cmpEsc(office)} office</span>`}
       </div>
@@ -28199,7 +28203,7 @@ function officeFilterBar(){
   if(!currentUser.isAdmin) return '';
   const offices=[...new Set(Object.values(allProfiles).map(p=>p.office).filter(Boolean))].sort();
   if(offices.length<2) return '';
-  const opts=[{v:'both',l:'Both Offices'},...offices.map(o=>({v:o,l:o}))];
+  const opts=[{v:'both',l:_elcBothLbl()+' Offices'},...offices.map(o=>({v:o,l:o}))];
   return `<div class="flex items-center gap-2 mb-5 flex-wrap">
     <span class="text-xs font-semibold text-gray-400 uppercase tracking-wide mr-1">Office</span>
     ${opts.map(o=>`<button onclick="setOfficeFilter('${o.v}')"
@@ -29791,7 +29795,7 @@ function viewUsers(){
       +'</div>'
       +'<div style="display:grid;grid-template-columns:1fr 1fr;gap:.75rem;margin-bottom:1rem">'
         +'<div><label style="font-size:.75rem;font-weight:600;color:#6b7280;text-transform:uppercase;letter-spacing:.05em;display:block;margin-bottom:.25rem">Office</label>'
-          +'<input id="inv-office" type="text" placeholder="e.g. Tampa" style="width:100%;border:1px solid var(--border);border-radius:8px;padding:.5rem .75rem;font-size:.875rem;font-family:inherit;outline:none;box-sizing:border-box"/></div>'
+          +'<input id="inv-office" type="text" placeholder="Tampa, Orlando or North Florida" list="elc-office-list" onfocus="window._elcOfficeDatalist&&window._elcOfficeDatalist()" style="width:100%;border:1px solid var(--border);border-radius:8px;padding:.5rem .75rem;font-size:.875rem;font-family:inherit;outline:none;box-sizing:border-box"/></div>'
         +'<div><label style="font-size:.75rem;font-weight:600;color:#6b7280;text-transform:uppercase;letter-spacing:.05em;display:block;margin-bottom:.5rem">Roles</label>'
           +'<div>'+roleCheckboxGroup('inv',['advisor'])+'</div></div>'
       +'</div>'
@@ -29829,7 +29833,7 @@ function viewUsers(){
           +'<div><label style="font-size:.75rem;font-weight:600;color:#6b7280;text-transform:uppercase;letter-spacing:.05em;display:block;margin-bottom:.25rem">Email</label>'
             +'<input id="edit-uemail" type="email" style="width:100%;border:1px solid var(--border);border-radius:8px;padding:.5rem .75rem;font-size:.875rem;font-family:inherit;outline:none;box-sizing:border-box"/></div>'
           +'<div><label style="font-size:.75rem;font-weight:600;color:#6b7280;text-transform:uppercase;letter-spacing:.05em;display:block;margin-bottom:.25rem">Office</label>'
-            +'<input id="edit-uoffice" type="text" style="width:100%;border:1px solid var(--border);border-radius:8px;padding:.5rem .75rem;font-size:.875rem;font-family:inherit;outline:none;box-sizing:border-box"/></div>'
+            +'<input id="edit-uoffice" type="text" list="elc-office-list" onfocus="window._elcOfficeDatalist&&window._elcOfficeDatalist()" style="width:100%;border:1px solid var(--border);border-radius:8px;padding:.5rem .75rem;font-size:.875rem;font-family:inherit;outline:none;box-sizing:border-box"/></div>'
           +'<div><label style="font-size:.75rem;font-weight:600;color:#6b7280;text-transform:uppercase;letter-spacing:.05em;display:block;margin-bottom:.5rem">Roles</label>'
             +'<div id="edit-roles-container"></div></div>'
         +'</div>'
@@ -38654,7 +38658,7 @@ function viewSplits(){
           class="border rounded-lg px-3 py-2 text-sm outline-none flex-1 min-w-[160px]"/>
         <input id="pre-email" type="email" placeholder="their@email.com"
           class="border rounded-lg px-3 py-2 text-sm outline-none flex-1 min-w-[200px]"/>
-        <input id="pre-office" type="text" placeholder="Office (e.g. Orlando)"
+        <input id="pre-office" type="text" placeholder="Office" list="elc-office-list" onfocus="window._elcOfficeDatalist&&window._elcOfficeDatalist()"
           class="border rounded-lg px-3 py-2 text-sm outline-none w-36"/>
         <button onclick="addPendingAdvisor()" class="brand-btn px-4 py-2 rounded-lg text-sm font-semibold">Add</button>
       </div>
@@ -38690,7 +38694,7 @@ function viewSplits(){
                 </div>
                 <div>
                   <label class="block text-xs font-medium text-gray-600 mb-1">Office</label>
-                  <input id="pe-off-${eid}" type="text" value="${p.office||''}" placeholder="e.g. Orlando" class="w-full border rounded-lg px-2 py-1.5 text-sm"/>
+                  <input id="pe-off-${eid}" type="text" value="${p.office||''}" placeholder="Tampa, Orlando or North Florida" list="elc-office-list" onfocus="window._elcOfficeDatalist&&window._elcOfficeDatalist()" class="w-full border rounded-lg px-2 py-1.5 text-sm"/>
                 </div>
                 <div>
                   <label class="block text-xs font-medium text-gray-600 mb-1">Behavior</label>
@@ -42721,7 +42725,7 @@ function viewEOS(sub='rocks'){
       const _misc = ((typeof allOtherRevenue!=='undefined'?allOtherRevenue:[])||[])
         .filter(r=>l10Office==='both' || _officeOf(r.advisorUid)===l10Office);
       const SC   = _al10Scorecard(l10Deals, _misc, Date.now());
-      const scopeLbl = l10Office==='both' ? 'Both offices' : l10Office+' only';
+      const scopeLbl = l10Office==='both' ? _elcBothLbl()+' offices' : l10Office+' only';
       const G    = ADMIN_L10_GOALS;
       const Q    = SC.quarter;
       const exp  = _al10ExpMap();
@@ -42843,7 +42847,7 @@ function viewEOS(sub='rocks'){
           + '<div class="text-xs text-gray-500">admins only</div></th>'
           + '<td colspan="'+(SC.weeks.length+1)+'" class="p-1.5 align-top"><div class="rounded-lg border px-2 py-1.5 text-center text-xs text-gray-600 bg-gray-50 border-gray-200">'
           + 'Profit is company-wide (payroll, commissions and expenses aren\'t split by office). '
-          + '<button type="button" onclick="setL10Office(\'both\')" class="text-blue-600 hover:underline font-semibold">Show both offices</button></div></td></tr>'
+          + '<button type="button" onclick="setL10Office(\'both\')" class="text-blue-600 hover:underline font-semibold">Show '+_elcBothLbl().toLowerCase()+' offices</button></div></td></tr>'
         : '<tr class="border-t border-gray-100">'
         + '<th scope="row" class="py-2 pr-2 text-left align-top" style="min-width:132px"><div class="text-sm font-semibold text-gray-800">📈 Profit</div>'
         + '<div class="text-xs text-gray-500">Goal ≥ '+ADMIN_L10_GOALS.netMargin+'% net margin · revenue − commissions paid − expenses · admins only</div></th>'
@@ -43401,11 +43405,11 @@ function viewEOS(sub='rocks'){
       : (l10Sub==='staff' || _l10Offices.length<2) ? '' : `
       <div class="flex items-center gap-2 flex-wrap mt-2 sm:justify-end" role="group" aria-label="Filter this agenda by office">
         <span class="text-xs font-semibold text-gray-500 uppercase tracking-wide">Office</span>
-        ${[..._l10Offices.map(o=>({v:o,l:o})),{v:'both',l:'Both'}].map(o=>`
+        ${[..._l10Offices.map(o=>({v:o,l:o})),{v:'both',l:_elcBothLbl()}].map(o=>`
           <button type="button" onclick="setL10Office('${o.v}')" aria-pressed="${l10Office===o.v}"
             class="l10-seg px-3.5 py-1.5 text-xs font-semibold rounded-full border transition ${l10Office===o.v?'text-white shadow-sm':'bg-white text-gray-700 hover:border-red-400 hover:text-red-700'}"
             style="${l10Office===o.v?'background:var(--brand-red);border-color:var(--brand-red)':'border-color:#e5e7eb'}">${o.l}</button>`).join('')}
-        ${(l10Office!=='both'&&_noOfficeCount)?`<span class="text-xs text-gray-500 basis-full sm:text-right">${_noOfficeCount} advisor${_noOfficeCount>1?'s':''} with no office set \u2014 shown under Both only</span>`:''}
+        ${(l10Office!=='both'&&_noOfficeCount)?`<span class="text-xs text-gray-500 basis-full sm:text-right">${_noOfficeCount} advisor${_noOfficeCount>1?'s':''} with no office set \u2014 shown under ${_elcBothLbl()} only</span>`:''}
       </div>`;
 
     const subNav = l10Mgr ? '' : subTabs.map(t=>`
@@ -44938,7 +44942,7 @@ window.setL10Office = v => {
     window._l10OfficeAdmin = v;
     try{ localStorage.setItem('elcL10OfficeAdmin', v); }catch(e){}
     window._eosRerender('l10');
-    showToast(v==='both' ? 'Showing both offices' : 'Showing '+v+' only','info',2000);
+    showToast(v==='both' ? 'Showing '+_elcBothLbl().toLowerCase()+' offices' : 'Showing '+v+' only','info',2000);
     return;
   }
   if(window._l10Office === v) return;
@@ -44946,7 +44950,7 @@ window.setL10Office = v => {
   try{ localStorage.setItem('elcL10Office', v); }catch(e){}
   // Keep an in-progress meeting exactly where it is on the page.
   window._eosRerender('l10');
-  showToast(v==='both' ? 'Showing both offices' : 'Showing '+v+' only','info',2000);
+  showToast(v==='both' ? 'Showing '+_elcBothLbl().toLowerCase()+' offices' : 'Showing '+v+' only','info',2000);
 };
 
 window.l10RateMeeting = rating => {
@@ -60251,7 +60255,7 @@ function _llrPhotoCandidates(d){
 function _llrPhoto(d){ return String(d.llrPhotoUrl||'').trim()||((_llrPhotoCandidates(d)[0]||{}).url)||''; }
 
 /* ---------- run scope: office + land type (LLR2-20261116) ---------- */
-const LLR_OFFICES=[['','Company-wide'],['Tampa','Tampa advisors'],['Orlando','Orlando advisors']];
+const LLR_OFFICES=[['','Company-wide'],['Tampa','Tampa advisors'],['Orlando','Orlando advisors'],['North Florida','North Florida advisors']];   // NFLOFFICE-20261201
 // LLRADV-20261117 — run by advisor (primary or co-advisor on the card)
 function _llrMyUid(){ try{ return (currentUser&&currentUser.uid)||''; }catch(_){ return ''; } }
 function _llrAdvisorList(){ let L=[]; try{ L=(typeof _bioAdvisorList==='function'?_bioAdvisorList():[]).filter(b=>b&&b.uid&&b.name&&!String(b.name).includes('@')); }catch(_){ L=[]; }
@@ -60273,7 +60277,7 @@ function _llrOfficeOf(uid, email){
   let o='';
   try{ const b=(typeof getAdvisorBio==='function')?getAdvisorBio(uid||email):null; o=(b&&b.office)||''; }catch(_){}
   if(!o && uid && allProfiles && allProfiles[uid]) o=allProfiles[uid].office||'';
-  return /orlando/i.test(o)?'Orlando':'Tampa';   // blank office = Tampa (main office)
+  return /orlando/i.test(o)?'Orlando':/north\s*florida/i.test(o)?'North Florida':'Tampa';   // blank office = Tampa (main office) · NFLOFFICE-20261201
 }
 function _llrDealOffices(d){ const s=new Set(); if(d.advisorUid||d.advisorEmail) s.add(_llrOfficeOf(d.advisorUid,d.advisorEmail)); (d.coAdvisors||[]).forEach(c=>{ if(c&&(c.uid||c.email)) s.add(_llrOfficeOf(c.uid,c.email)); }); (d.coAdvisorUids||[]).forEach(u=>s.add(_llrOfficeOf(u,''))); return s; }
 // Land category the listing belongs to: the section it was moved to (when that is a land category) or its Land Type
@@ -60890,7 +60894,7 @@ async function _llrBuild(progress, opts){
     if(st.advisor) list=list.filter(b=>b.uid===st.advisor);   // LLRADV-20261117 — advisor run: only that advisor's page
     if(list.length){
       const heads={}; await Promise.all(list.map(async b=>{ heads[b.uid||b.email]=b.headshotUrl?await _llrRoundImg(b.headshotUrl,220):null; }));
-      const items=[]; ['Tampa','Orlando'].forEach(o=>{ const L=list.filter(b=>_llrOfficeOf(b.uid,b.email)===o); if(L.length){ items.push({head:o+' Advisors', phone:BIO_OFFICE_PHONES[o]||'', loc:BIO_OFFICE_LOCATIONS[o]||''}); L.forEach(b=>items.push({b})); } });
+      const items=[]; ['Tampa','Orlando','North Florida'].forEach(o=>{ const L=list.filter(b=>_llrOfficeOf(b.uid,b.email)===o); if(L.length){ items.push({head:o+' Advisors', phone:BIO_OFFICE_PHONES[o]||'', loc:BIO_OFFICE_LOCATIONS[o]||''}); L.forEach(b=>items.push({b})); } });
       const COLX=[45,318], TOP=126, BOTTOM=712, ROW=66, HEAD=34; let c=0, y=TOP; newPage();
       const next=()=>{ c++; y=TOP; if(c>1){ footer(); newPage(); c=0; } };
       items.forEach((it,i)=>{
@@ -61550,7 +61554,10 @@ async function _eshSaveArticle(id, patch){
 function _eshRuleHint(e){ return /permission|insufficient/i.test(String(e&&e.message||e))?' — the Firestore rule for eshReports isn’t published yet (see docs/esh-report-firestore-rules.md)':''; }
 
 /* ---------- advisors ---------- */
-function _eshAdvisors(){ return (typeof _bioAdvisorList==='function'?_bioAdvisorList():[]).filter(b=>b&&b.uid&&b.name&&!String(b.name).includes('@')); }
+function _eshAdvisors(){ const L=(typeof _bioAdvisorList==='function'?_bioAdvisorList():[]).filter(b=>b&&b.uid&&b.name&&!String(b.name).includes('@'));
+  // ESHTASK-20261201 — one row per person: an invite copy is hidden when the same e-mail has a signed-in profile (a task sent to the invite copy never arrives)
+  const lc=x=>String(x||'').toLowerCase(); const real=new Set(L.filter(b=>!String(b.uid).startsWith('pending_')).map(b=>lc(b.email)).filter(Boolean));
+  return L.filter(b=>!(String(b.uid).startsWith('pending_') && real.has(lc(b.email)))); }
 function _eshPeople(){ const m=new Map(); _eshAdvisors().forEach(b=>m.set(b.uid,b)); Object.entries(allProfiles||{}).forEach(([uid,p])=>{ if(p&&!p.removed&&p.name&&!m.has(uid)&&/@thedirtdog\.com$/i.test(p.email||'')){ const b=_eshBio(uid); if(b.name) m.set(uid,b); } }); return [...m.values()].sort((a,b)=>a.name.localeCompare(b.name)); }   // authors can be staff too (e.g. market intel)
 function _eshBio(uid){ try{ return getAdvisorBio(uid)||{}; }catch(_){ return {}; } }
 function _eshByline(a){ const b=_eshBio(a.authorUid); const n=a.authorName||b.name||''; return n?('By '+(b.designationsStr?n+', '+b.designationsStr:n)):''; }
@@ -61738,7 +61745,8 @@ function _eshWritersCard(I,A){
   const asg=new Set((I.assignments||[]).map(x=>x.uid)); const sent=new Set((I.assignments||[]).filter(x=>x.taskId).map(x=>x.uid));
   const target=S.target||Math.max(1,Math.ceil(adv.length*2/4));
   return `<div class="mr-card esh-card"><h2>✍️ Writers for this issue <span class="mr-muted" style="font-weight:600">${sel.size} picked</span></h2>
-    <p class="mr-note" style="margin:-.2rem 0 .6rem">Each advisor writes for two issues a year. “Last 4 issues” counts the quarters they were assigned before this one.</p>
+    <p class="mr-note" style="margin:-.2rem 0 .6rem">Each advisor writes for two issues a year. “Last 4 issues” counts the quarters they were assigned before this one. Everyone ticked gets a 📰 task due on the date below when you save.</p>
+    ${(()=>{ const n=(I.assignments||[]).filter(x=>!x.taskId).length; return n?`<p class="mr-note" role="status" style="margin:0 0 .6rem;padding:.5rem .7rem;border:1px solid var(--border);border-left:4px solid var(--brand-red);border-radius:8px;color:var(--text-1)">⚠️ <b>${n} writer${n===1?' has':'s have'} no task yet.</b> Pick a due date and press Save — ${n===1?'they get':'each gets'} the 📰 task.</p>`:''; })()}
     <div class="esh-row" style="margin-bottom:.6rem">
       <label class="mr-muted" style="display:inline-flex;gap:.35rem;align-items:center">Writers <input type="number" min="1" max="20" class="mr-input" style="width:64px" value="${target}" onchange="window._eshS().target=+this.value||1"></label>
       <button type="button" class="mr-btn" onclick="window._eshSuggest()">✨ Suggest</button>
@@ -61748,9 +61756,9 @@ function _eshWritersCard(I,A){
     ${adv.map(b=>{ const c=C[b.uid]||{n:0,last:''}; const lastPrev=c.last===prev; return `<tr><td><input type="checkbox" class="mr-check" aria-label="${_mrEsc(b.name)} writes for this issue" ${sel.has(b.uid)?'checked':''} onchange="window._eshPick('${_mrEsc(b.uid)}',this.checked)"></td>
       <td><div class="esh-row" style="flex-wrap:nowrap">${_eshAvatar(b)}<span style="color:var(--text-1);font-weight:600">${_mrEsc(b.name)}</span></div></td>
       <td><span class="${c.n>=2?'llr-price':''}" style="font-weight:700;color:${c.n>=2?'':'var(--text-1)'}">${c.n}</span> <span class="mr-muted">${c.last?'last '+_mrEsc(_llrQLabel(c.last).replace(' Quarter ',' Q ')):'—'}${lastPrev?' · wrote last issue':''}</span></td>
-      <td>${asg.has(b.uid)?(A[b.uid]?_eshStatusChip(A[b.uid]):(sent.has(b.uid)?'<span class="mr-chip mr-chip-queued">Task sent</span>':'<span class="mr-chip mr-chip-new">Assigned</span>'))+` <button type="button" class="mr-btn mr-btn-sm" title="Open or upload this writer’s article (e.g. they e-mailed you the Word file)" onclick="window._eshEdit('${_mrEsc(b.uid)}')">${A[b.uid]?'✏️':'⬆ Upload'}</button>`:''}</td></tr>`; }).join('')}
+      <td>${asg.has(b.uid)?(A[b.uid]?_eshStatusChip(A[b.uid]):(sent.has(b.uid)?'<span class="mr-chip mr-chip-queued">Task sent</span>':'<span class="mr-chip mr-chip-warn">No task yet</span>'))+` <button type="button" class="mr-btn mr-btn-sm" title="Open or upload this writer’s article (e.g. they e-mailed you the Word file)" onclick="window._eshEdit('${_mrEsc(b.uid)}')">${A[b.uid]?'✏️':'⬆ Upload'}</button>`:''}</td></tr>`; }).join('')}
     </tbody></table></div>
-    <div class="esh-row" style="margin-top:.7rem"><button type="button" class="mr-btn mr-btn-teal" onclick="window._eshSaveWriters(false,this)">Save writers</button><button type="button" class="mr-btn mr-btn-primary" onclick="window._eshSaveWriters(true,this)">Save &amp; send tasks</button></div>
+    <div class="esh-row" style="margin-top:.7rem"><button type="button" class="mr-btn mr-btn-primary" onclick="window._eshSaveWriters(true,this)">Save writers &amp; send tasks</button></div>
     ${(_eshCfg().access||'owner')==='owner'||(_eshCfg().access)==='admins'?`<p class="mr-note" style="margin-top:.4rem">Writers can’t open this tab yet (access: ${_mrEsc(_eshCfg().access==='admins'?'admins only':'only you')}). Set ⚙ Access to <b>Writers</b> before sending tasks.</p>`:''}</div>`;
 }
 function _eshSettingsCard(I){
@@ -61962,28 +61970,36 @@ window._eshSuggest=function(){
   S.pickDraft=picks; viewEshReport(); showToast(picks.length+' writer'+(picks.length===1?'':'s')+' suggested — Save to keep them','info',4000);
 };
 window._eshSaveWriters=async function(send, btn){
+  // ESHTASK-20261201 (Ryan): "there should be a task assigned to all writers, if their box is selected to write."
+  //   Saving always gives every ticked writer who has no task their 📰 task (so a due date is required), a changed due date moves
+  //   the open tasks, and un-ticking a writer cancels their open task. `send` is kept for old callers and ignored.
   if(!_eshIsEditor()) return; const S=_eshS(); const I=S.issues[S.q]; const due=document.getElementById('esh-due')?.value||I.dueDate||'';
-  const picks=(S.pickDraft||I.assignments||[]).map(x=>({...((I.assignments||[]).find(y=>y.uid===x.uid)||{}), ...x}));
+  const prev=(I.assignments||[]); const realUid=u=>(typeof _pmResolveUid==='function'?_pmResolveUid(u):u);
+  const picks=[]; (S.pickDraft||prev).forEach(x=>{ if(!x||!x.uid) return; const uid=realUid(x.uid); if(picks.some(p=>p.uid===uid)) return; const o={...(prev.find(y=>y.uid===x.uid)||prev.find(y=>y.uid===uid)||{}), ...x, uid}; if(uid!==x.uid){ const rb=_eshBio(uid); o.name=rb.name||o.name||''; o.email=rb.email||o.email||''; } picks.push(o); });
+  const need=picks.filter(p=>!p.taskId); const dropped=prev.filter(x=>x&&x.taskId&&!picks.some(p=>p.uid===realUid(x.uid)));
   const acc=_eshCfg().access||'owner';
-  if(send && (acc==='owner'||acc==='admins')){ const ok=await elcConfirm('Writers can’t open the Eshenbaugh Report tab yet, so the task would point them to a tab they can’t see. Switch ⚙ Access to “Writers” (you, admins and this issue’s writers) and send?',{title:'Open the tab to the writers?',okLabel:'Open to writers & send'}); if(!ok) return; }
-  if(send && !due){ elcAlert('Pick a due date first.'); return; }
-  const done=elcBusy(btn, send?'Sending…':'Saving…');
+  if(need.length && (acc==='owner'||acc==='admins')){ const ok=await elcConfirm('Writers can’t open the Eshenbaugh Report tab yet, so the task would point them to a tab they can’t see. Switch ⚙ Access to “Writers” (you, admins and this issue’s writers) and send?',{title:'Open the tab to the writers?',okLabel:'Open to writers & send'}); if(!ok) return; }
+  if(need.length && !due){ elcAlert('Pick a due date first — every writer gets a 📰 task due that day.'); try{ document.getElementById('esh-due')?.focus(); }catch(_){} return; }
+  const done=elcBusy(btn, 'Saving…');
   try{
-    let n=0;
-    if(send){
+    let n=0, moved=0, gone=0; const open=id=>{ const t=(typeof allTasks!=='undefined'&&allTasks||[]).find(t=>t.id===id); return t && String(t.status||'pending')==='pending' ? t : null; };
+    if(need.length){
       if(acc==='owner'||acc==='admins') await _eshSaveSettings({access:'writers'});
       const lbl=_llrQLabel(S.q);
-      for(const p of picks){ if(p.taskId) continue; const b=_eshBio(p.uid);
+      for(const p of need){ const b=_eshBio(p.uid);
         const id=await Store.createTask({ title:'📰 Write your Eshenbaugh Report article — '+lbl+' issue',
           description:'You’re one of the writers for the '+lbl+' issue of the Eshenbaugh Report.\n\n□ Write your article in Word (about 400–800 words; add a picture or two if you have them)\n□ In Terra open 📰 Eshenbaugh Report → 📝 My article → upload the .docx\n□ 👁 Preview your page, then Submit\n\nTerra formats it to the newsletter design automatically.',
           assignedTo:p.uid, assignedToName:p.name||b.name||'', assignedToEmail:p.email||b.email||'', dueDate:due, status:'pending', taskType:'eshArticle',
           createdBy:currentUser.uid, createdByName:currentUser.name||'', createdAt:Date.now() });
         p.taskId=id||'sent'; p.sentAt=Date.now(); n++; }
     }
+    if(due && due!==(I.dueDate||'')){ for(const p of picks){ if(need.includes(p)) continue; const t=open(p.taskId); if(t && t.dueDate!==due){ try{ await Store.updateTask(t.id,{dueDate:due}); moved++; }catch(e){ console.warn('[esh] task due date',e); } } } }
+    for(const x of dropped){ const t=open(x.taskId); if(!t) continue; try{ await Store.updateTask(t.id,{status:'cancelled', cancelledAt:Date.now(), cancelReason:'No longer a writer for the '+_llrQLabel(S.q)+' Eshenbaugh Report'}); gone++; }catch(e){ console.warn('[esh] cancel writer task',e); } }
     picks.forEach(p=>{ if(!p.assignedAt) p.assignedAt=Date.now(); p.dueDate=due; });
     await _eshSaveIssue({assignments:picks, dueDate:due});
     await _eshSaveSettings({writers:[...new Set(picks.map(p=>p.uid))]}).catch(e=>console.warn('[esh] writers list in eos/settings not saved (admin-write; the issue keeps the writers)',e));   // ESHALL-20261130
-    S.pickDraft=null; showToast(send?(n?n+' writer task'+(n===1?'':'s')+' sent':'Saved — everyone already had the task'):'Writers saved','success'); try{ renderShell(); }catch(_){}
+    const bits=[]; if(n) bits.push(n+' writer task'+(n===1?'':'s')+' sent'); if(moved) bits.push(moved+' due date'+(moved===1?'':'s')+' moved'); if(gone) bits.push(gone+' task'+(gone===1?'':'s')+' cancelled');
+    S.pickDraft=null; showToast(bits.length?bits.join(' · '):(picks.length?'Writers saved — everyone already has their task':'Writers saved'),'success'); try{ renderShell(); }catch(_){}
     viewEshReport();
   }catch(e){ console.error('[esh] writers',e); showToast('Could not save: '+e.message+_eshRuleHint(e),'error',8000); }
   finally{ done(); }
@@ -62360,6 +62376,92 @@ window._eshPreviewArticle=async function(id, btn){
 };
 window._eshBuild=_eshBuild; window._eshTextToBlocks=_eshTextToBlocks;
 /* ===== ESH_BLOCK_END ===== */
+/* ===== NFL_BLOCK_START — NFLOFFICE-20261201 + PENDMERGE-20261201 (Ryan, 2026-12-01) =====
+   NFLOFFICE: North Florida is the third office (Ken Rembert is opening it; Tom Sullivan moves to it). Office is still a plain
+     value on each advisor profile, so every office filter picks it up by itself; the office boxes on 👥 Users / Invite / Splits
+     now offer Tampa · Orlando · North Florida, and "Both" reads "All" once there are three offices.
+   PENDMERGE: an invited person had TWO profiles when their first sign-in created the real one before the invite could be folded
+     in (and a non-admin can't delete the invite). Ken showed twice — one copy that could never receive a task. Now: the invite's
+     details are folded into the signed-in profile, deals / tasks / Eshenbaugh Report writer picks move with them, and the invite
+     copy is deleted. Runs by itself in an admin's session; the signed-in profile always wins. */
+const ELC_OFFICES=['Tampa','Orlando','North Florida'];
+function _elcProfileOffices(){ return [...new Set(Object.values((typeof allProfiles!=='undefined'&&allProfiles)||{}).filter(p=>p&&!p.removed).map(p=>String(p.office||'').trim()).filter(Boolean))]; }
+function _elcOfficeOptions(){ const extra=_elcProfileOffices().filter(o=>!ELC_OFFICES.includes(o)).sort(); return [...ELC_OFFICES, ...extra]; }
+function _elcBothLbl(){ return _elcProfileOffices().length>2 ? 'All' : 'Both'; }
+function _elcOfficeDatalist(){
+  try{ let dl=document.getElementById('elc-office-list'); if(!dl){ dl=document.createElement('datalist'); dl.id='elc-office-list'; document.body.appendChild(dl); }
+    dl.innerHTML=_elcOfficeOptions().map(o=>'<option value="'+String(o).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;')+'"></option>').join(''); }catch(_){}
+}
+window._elcOfficeDatalist=_elcOfficeDatalist; window._elcBothLbl=_elcBothLbl; window._elcOfficeOptions=_elcOfficeOptions;
+
+const PM_SKIP=['pending','invitedAt','id'];
+function _pmBlank(v){ return v==null || v==='' || (Array.isArray(v)&&!v.length) || (typeof v==='object'&&!Array.isArray(v)&&!Object.keys(v).length); }
+function _pmLc(s){ return String(s||'').trim().toLowerCase(); }
+function _pmKey(email){ return 'pending_'+_pmLc(email).replace(/[^a-z0-9]/gi,'_'); }
+function _pmIsPending(id){ return String(id||'').startsWith('pending_'); }
+// what the invite knows that the signed-in profile doesn't — the signed-in profile's own values always win
+function _pmPatch(p, r){ const out={}; Object.entries(p||{}).forEach(([k,v])=>{ if(PM_SKIP.includes(k)||_pmBlank(v)) return; if(_pmBlank((r||{})[k])) out[k]=v; }); return out; }
+function _pmRealUidFor(email, profiles){ const e=_pmLc(email); if(!e) return '';
+  const c=Object.entries(profiles||{}).filter(([id,p])=>p&&!_pmIsPending(id)&&!p.removed&&_pmLc(p.email)===e).sort((a,b)=>(+b[1].lastSignInAt||0)-(+a[1].lastSignInAt||0));
+  return c.length?c[0][0]:''; }
+function _pmFindDupes(profiles){ return Object.entries(profiles||{}).filter(([id,p])=>_pmIsPending(id)&&p&&!p.removed&&p.email).map(([id,p])=>({pendingId:id, p, realUid:_pmRealUidFor(p.email,profiles)})).filter(d=>d.realUid); }
+// an invite id → the signed-in id for the same e-mail (unchanged when that person hasn't signed in yet)
+function _pmResolveUid(uid, profiles){ if(!_pmIsPending(uid)) return uid; const P=profiles||((typeof allProfiles!=='undefined'&&allProfiles)||{});
+  const p=P[uid]; let real=p&&p.email?_pmRealUidFor(p.email,P):'';
+  if(!real){ const hit=Object.entries(P).find(([id,q])=>q&&!_pmIsPending(id)&&!q.removed&&q.email&&_pmKey(q.email)===String(uid).toLowerCase()); if(hit) real=hit[0]; }
+  return real||uid; }
+function _pmDealPatch(dd, from, to, name, email){ const patch={};
+  if(dd.advisorUid===from){ patch.advisorUid=to; if(name) patch.advisorName=name; if(email) patch.advisorEmail=email; }
+  if((dd.coAdvisors||[]).some(c=>c&&c.uid===from)) patch.coAdvisors=(dd.coAdvisors||[]).map(c=>c&&c.uid===from?{...c,uid:to}:c);
+  if((dd.coAdvisorUids||[]).includes(from)) patch.coAdvisorUids=[...new Set((dd.coAdvisorUids||[]).map(u=>u===from?to:u))];
+  if(dd.coAdvisorUid===from) patch.coAdvisorUid=to;
+  return Object.keys(patch).length?patch:null; }
+function _pmAssignments(a, from, to, name, email){ if(!Array.isArray(a)||!a.some(x=>x&&x.uid===from)) return null; const had=a.some(x=>x&&x.uid===to);
+  return a.filter(x=>x&&!(had&&x.uid===from)).map(x=>x.uid===from?{...x, uid:to, name:name||x.name||'', email:email||x.email||''}:x); }
+async function _pmMergeOne(d){
+  const {doc,setDoc,updateDoc,deleteDoc,getDocs,collection,query,where}=_fbFns;
+  const real=allProfiles[d.realUid]||{}; const name=real.name||d.p.name||''; const email=_pmLc(real.email||d.p.email);
+  const patch=_pmPatch(d.p, real);
+  await setDoc(doc(_fbDb,'advisorProfiles',d.realUid), {...patch, mergedPendingAt:Date.now()}, {merge:true});
+  allProfiles[d.realUid]={...real, ...patch};
+  for(const dd of (allDeals||[])){ const dp=dd&&dd.id?_pmDealPatch(dd,d.pendingId,d.realUid,name,email):null; if(dp) await updateDoc(doc(_fbDb,'deals',dd.id), dp); }
+  const ts=await getDocs(query(collection(_fbDb,'tasks'), where('assignedTo','==',d.pendingId)));
+  for(const t of ts.docs) await updateDoc(doc(_fbDb,'tasks',t.id), {assignedTo:d.realUid, assignedToName:name, assignedToEmail:email, reassignedFrom:d.pendingId});
+  const es=await getDocs(collection(_fbDb,'eshReports'));
+  for(const s of es.docs){ const next=_pmAssignments((s.data()||{}).assignments, d.pendingId, d.realUid, name, email); if(next) await setDoc(doc(_fbDb,'eshReports',s.id), {assignments:next}, {merge:true}); }
+  const w=((APP_CONFIG.eshReport||{}).writers)||[];
+  if(w.includes(d.pendingId)){ const nw=[...new Set(w.map(u=>u===d.pendingId?d.realUid:u))]; await setDoc(doc(_fbDb,'eos','settings'), {eshReport:{writers:nw}}, {merge:true}); APP_CONFIG.eshReport={...(APP_CONFIG.eshReport||{}), writers:nw}; }
+  await deleteDoc(doc(_fbDb,'advisorProfiles',d.pendingId));   // last — if anything above failed the invite copy stays and the next admin session finishes the job
+  delete allProfiles[d.pendingId];
+  try{ if(window._eshStateObj){ window._eshStateObj.issues={}; window._eshStateObj.history=null; window._eshStateObj.pickDraft=null; } }catch(_){}
+  console.info('[pendmerge] merged', d.pendingId, '→', d.realUid, Object.keys(patch));
+}
+// one-time: Ken Rembert + Tom Sullivan → North Florida. Flagged in eos/settings so a later office change on 👥 Users is never undone.
+const NFL_SEED={flag:'officeSeedNFL20261201', office:'North Florida', emails:['ken@thedirtdog.com','tom@thedirtdog.com']};
+async function _nflSeedOffice(){
+  const {doc,getDoc,setDoc}=_fbFns; const ref=doc(_fbDb,'eos','settings');
+  const snap=await getDoc(ref); if(snap.exists() && (snap.data()||{})[NFL_SEED.flag]) return 0;
+  let n=0, all=true;
+  for(const e of NFL_SEED.emails){ const uid=_pmRealUidFor(e, allProfiles) || (allProfiles[_pmKey(e)]&&!allProfiles[_pmKey(e)].removed?_pmKey(e):'');
+    if(!uid){ all=false; continue; }
+    if(String((allProfiles[uid]||{}).office||'').trim()!==NFL_SEED.office){ await setDoc(doc(_fbDb,'advisorProfiles',uid), {office:NFL_SEED.office, updatedAt:Date.now()}, {merge:true}); allProfiles[uid]={...(allProfiles[uid]||{}), office:NFL_SEED.office}; n++; } }
+  if(all) await setDoc(ref, {[NFL_SEED.flag]:Date.now()}, {merge:true});
+  return n;
+}
+window._pmSweep=async function(){
+  if(typeof DEMO_MODE!=='undefined' && DEMO_MODE) return; if(!currentUser || !currentUser.isAdmin || !_fbDb || !_fbFns || window._pmBusy) return;
+  if(!Object.keys(allProfiles||{}).length) return;
+  window._pmBusy=true; const merged=[]; let moved=0;
+  try{
+    for(const d of _pmFindDupes(allProfiles)){ try{ await _pmMergeOne(d); merged.push(d.p.name||d.p.email); }catch(e){ console.warn('[pendmerge]', d.pendingId, e); } }
+    try{ moved=await _nflSeedOffice(); }catch(e){ console.warn('[nfloffice] seed', e); }
+  } finally { window._pmBusy=false; }
+  if(merged.length) showToast('Duplicate profile'+(merged.length===1?'':'s')+' merged into the signed-in account: '+merged.join(', '),'success',7000);
+  if(moved) showToast(moved+' advisor'+(moved===1?'':'s')+' moved to the North Florida office','success',6000);
+  if(merged.length||moved){ try{ scheduleReRender('profiles'); }catch(_){} }
+  return {merged, moved};
+};
+/* ===== NFL_BLOCK_END ===== */
 
 /* =======================================================
    🔗 PORTAL LINKS IMPORT — marker PORTALLINKS-20261008
