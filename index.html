@@ -60138,6 +60138,11 @@ function _llrState(){
   if(!st.asOf) st.asOf=_llrIso(new Date());
   if(st.includeUc==null) st.includeUc=true;
   if(st.includeSold==null) st.includeSold=false;
+  if(st.past==null) st.past=false;                                       // LLRPAST-20261201 — Past Closings pages on / off
+  if(st.pastYear==null) st.pastYear=String(new Date().getFullYear());    // 'all' | 'YYYY'
+  if(st.pastQ==null) st.pastQ='';                                        // '' every quarter | '1'..'4'
+  if(st.pastAdv==null) st.pastAdv='';                                    // '' every advisor | advisor uid
+  if(!st.pastBy) st.pastBy='quarter';                                    // one section per 'quarter' | 'year' | 'advisor'
   if(st.includeDir==null) st.includeDir=true;
   if(st.includeMap==null) st.includeMap=true;   // LLRMAP-20261117
   if(st.advisor==null) st.advisor='';   // '' all advisors | advisor uid — LLRADV-20261117
@@ -60283,6 +60288,64 @@ function _llrInScope(d){
 function _llrScopeLabel(){ const st=_llrState(); const p=[]; if(st.advisor) p.push(_llrAdvisorName(st.advisor)||'Advisor'); if(st.office) p.push(st.office+' Office'); if(st.land&&st.land!=='all') p.push(_llrLandName(st.land)); return p.join(' · '); }
 function _llrScopeFile(){ const st=_llrState(); return (st.advisor?'_'+String(_llrAdvisorName(st.advisor)||'Advisor').replace(/[^A-Za-z0-9]+/g,'_').replace(/^_|_$/g,''):'')+(st.office?'_'+st.office:'')+(st.land&&st.land!=='all'?'_'+_llrLandName(st.land).replace(/ Land$/,'').replace(/[^A-Za-z0-9]+/g,'_'):''); }
 
+/* ---------- past closings — LLRPAST-20261201 ----------
+   Ryan (2026-12-01): "add an option to allow for past closing to show with the sales price and details. allow to be sorted by
+   quarter and year and advisor."
+     • Option on the tab (off by default): ☐ Past closings → Year (All years / each year with a closing) · Quarter (all / 1–4) ·
+       Advisor (all / one) · Group by quarter | year | advisor. Newest first inside every group.
+     • A past closing = seller-side card in a won stage (Sold / Closed Won), not a lease, closed on or before the as-of date.
+       Close date = deal.closeDate, else the day the card entered the won stage (same rule the Quarter Sales option uses).
+     • Sale price = Purchase / Contract Price on the card (purchasePrice, else contractPrice) — the same figure the 🏆 Leaderboard
+       sales volume uses. Never the asking price. No sale price on the card → prints "Sold" and the row is flagged.
+     • Card: SOLD m-d-yy ribbon · aerial · acres – city · street · zoning · "Planned for …" (buyer use) · Sold $price · $/acre · advisor(s).
+       A closing with no photo still prints (dark SOLD tile) — old sales are not left out and get no photo task.
+     • DO NOT MARKET and unticked cards stay out. The top Advisor / Office / Land pickers still scope these pages.
+     • Pages sit after Under Contract / Quarter Sales; a card already printed under Quarter Sales is not repeated.
+     • The 📨 monthly email and the 📰 Eshenbaugh Report never include them (_llrWithState forces past:false). */
+function _llrSalePrice(d){ return Number((d&&(d.purchasePrice||d.contractPrice))||0)||0; }
+function _llrSoldText(r){ const d=r.d, p=_llrSalePrice(d);
+  if(!r.past) return ('Sold '+(_mrFmtMoney(p||_mrDealPrice(d))||'')).trim();   // Quarter Sales: the sale price when the card has one
+  if(!p) return 'Sold';
+  const ac=parseFloat(String(d.acreage!=null&&d.acreage!==''?d.acreage:(d.acres||'')).replace(/[^0-9.]/g,''))||0;
+  return 'Sold '+_mrFmtMoney(p)+(ac>0?'  ·  '+_mrFmtMoney(p/ac)+'/ac':''); }
+function _llrSoldMonth(ts){ return new Date(ts).toLocaleDateString('en-US',{month:'long',year:'numeric'}); }
+function _llrPastQKey(ts){ const d=new Date(ts); return _llrQKey(d.getFullYear(), Math.floor(d.getMonth()/3)+1); }
+function _llrPastMatch(d, ct, asOf){ const st=_llrState();
+  if(!ct || ct>asOf) return false;
+  if(d.dealType==='lease') return false;
+  const k=_llrQParse(_llrPastQKey(ct));
+  if(st.pastYear && st.pastYear!=='all' && String(k.y)!==String(st.pastYear)) return false;
+  if(st.pastQ && String(k.q)!==String(st.pastQ)) return false;
+  if(st.pastAdv && !_llrDealHasAdvisor(d, st.pastAdv)) return false;
+  return true; }
+const LLR_PAST_NOADV='Advisor not on card';
+// Advisor a closing is grouped under: the advisor the report is run for, else the primary advisor on the card
+function _llrPastLead(d){ const st=_llrState(); const pick=st.pastAdv||st.advisor; if(pick){ const n=_llrAdvisorName(pick); if(n) return n; } const a=_llrAdvisors(d); return (a[0]&&a[0].name)||LLR_PAST_NOADV; }
+function _llrPastSec(d, ct){ const by=_llrState().pastBy, k=_llrPastQKey(ct); if(by==='year') return 'past|y|'+k.slice(0,4); if(by==='advisor') return 'past|a|'+_llrPastLead(d); return 'past|q|'+k; }
+function _llrIsPastSec(k){ return String(k||'').indexOf('past|')===0; }
+function _llrPastTitle(k){ const p=String(k).split('|'), v=p.slice(2).join('|'); if(p[1]==='y') return 'Past Closings · '+v; if(p[1]==='a') return 'Past Closings · '+v; return 'Past Closings · '+_llrQLabel(v); }
+// quarter / year groups newest first, advisor groups A–Z; newest closing first inside a group
+function _llrPastCmp(a,b){
+  if(a.sec!==b.sec){ const pa=a.sec.split('|'), pb=b.sec.split('|'), va=pa.slice(2).join('|'), vb=pb.slice(2).join('|');
+    if(pa[1]==='a'){ if((va===LLR_PAST_NOADV)!==(vb===LLR_PAST_NOADV)) return va===LLR_PAST_NOADV?1:-1; return va.localeCompare(vb); }
+    return vb.localeCompare(va); }
+  return (b.closeTs-a.closeTs); }
+function _llrPastYears(){ const ys=new Set([new Date().getFullYear()]);
+  try{ (allDeals||[]).forEach(d=>{ if(!d||!d.id||!_mrIsSellerRep(d)||d.dealType==='lease') return; if(!(typeof isWonStage==='function' && isWonStage(_mrStageOf(d)))) return; const ct=_llrDateTs(d.closeDate)||_llrDateTs(d.stageEnteredAt); if(ct) ys.add(new Date(ct).getFullYear()); }); }catch(_){}
+  return [...ys].sort((a,b)=>b-a); }
+function _llrPastOpts(st){
+  const sel=(lab,key,opts)=>`<select class="mr-select" aria-label="${lab}" onchange="window._llrState().${key}=this.value;viewLandListingReport()">${opts.map(([v,t])=>`<option value="${_mrEsc(String(v))}" ${String(st[key])===String(v)?'selected':''}>${_mrEsc(t)}</option>`).join('')}</select>`;
+  const yrs=_llrPastYears().map(y=>[String(y),String(y)]); if(st.pastYear!=='all' && !yrs.some(y=>y[0]===String(st.pastYear))) yrs.push([String(st.pastYear),String(st.pastYear)]);
+  const advs=_llrAdvisorList().map(b=>[b.uid,b.name]);
+  return `<div class="llr-opts" data-llrpast="LLRPAST-20261201" style="border-top:1px solid var(--border)">
+      <label title="Closed sales from the deal cards, with the sale price"><input type="checkbox" class="mr-check" ${st.past?'checked':''} onchange="window._llrState().past=this.checked;viewLandListingReport()"> Past closings (sale price + details)</label>
+      ${st.past?`${sel('Past closings — year','pastYear',[['all','All years']].concat(yrs))}
+      ${sel('Past closings — quarter','pastQ',[['','All quarters'],['1','1st Quarter'],['2','2nd Quarter'],['3','3rd Quarter'],['4','4th Quarter']])}
+      ${st.advisor?'':sel('Past closings — advisor','pastAdv',[['','All advisors']].concat(advs))}
+      ${sel('Past closings — group by','pastBy',[['quarter','Group by quarter'],['year','Group by year'],['advisor','Group by advisor']])}
+      <span class="mr-muted" style="font-size:.78rem">Newest first. Sale price = Purchase / Contract Price on the card.</span>`:''}
+    </div>`; }
+
 /* ---------- the list ---------- */
 function _llrCollect(){
   const st=_llrState(); const asOf=_llrAsOfTs(st.asOf); const Q=_llrQRange(st.q);
@@ -60304,9 +60367,10 @@ function _llrCollect(){
       else if(uc && !st.includeUc) r.excluded='Under-contract listings switched off';
       else if(!_llrPhoto(d)){ r.excluded='No photo — left out'; r.noPhoto=true; }   // LLR3-20261116
       rows.push(r);
-    } else if(st.includeSold && typeof isWonStage==='function' && isWonStage(_mrStageOf(d))){
+    } else if((st.includeSold||st.past) && typeof isWonStage==='function' && isWonStage(_mrStageOf(d))){   // LLRPAST-20261201
       const ct=_llrDateTs(d.closeDate)||_llrDateTs(d.stageEnteredAt);
-      if(ct>=Q.start && ct<=Q.end){ const r={d, stage:_mrStageOf(d), sold:true, closeTs:ct, sec:'sold', excluded:'', issues:[]}; if(d.doNotMarket) r.excluded='DO NOT MARKET'; else if(d.llrExclude) r.excluded='Left out by hand'; else if(!_llrPhoto(d)){ r.excluded='No photo — left out'; r.noPhoto=true; } rows.push(r); }
+      if(st.includeSold && ct>=Q.start && ct<=Q.end){ const r={d, stage:_mrStageOf(d), sold:true, closeTs:ct, sec:'sold', excluded:'', issues:[]}; if(d.doNotMarket) r.excluded='DO NOT MARKET'; else if(d.llrExclude) r.excluded='Left out by hand'; else if(!_llrPhoto(d)){ r.excluded='No photo — left out'; r.noPhoto=true; } rows.push(r); }
+      else if(st.past && _llrPastMatch(d, ct, asOf)){ const r={d, stage:_mrStageOf(d), sold:true, past:true, closeTs:ct, sec:_llrPastSec(d,ct), excluded:'', issues:[]}; if(d.doNotMarket) r.excluded='DO NOT MARKET'; else if(d.llrExclude) r.excluded='Left out by hand'; rows.push(r); }   // LLRPAST-20261201 — no photo still prints (SOLD tile)
     }
   });
   rows.forEach(r=>{ const d=r.d;
@@ -60315,13 +60379,15 @@ function _llrCollect(){
     if(!_llrAcres(d) && !String(d.llrTitle||'').trim()) r.issues.push('No acreage');
     if(!_llrAdvisors(d).length) r.issues.push('No advisor');
     if(r.guessed) r.issues.push('Section guessed — pick one');   // LLR3-20261116
+    if(r.past){ if(!_llrSalePrice(d)) r.issues.push('No sale price on the card'); if(!_llrPhoto(d)) r.issues.push('No photo — prints a SOLD tile'); }   // LLRPAST-20261201
     if(st.includeMap!==false && !r.sold){ const pn=_llrPinOf(d); if(!pn) r.issues.push('No map pin yet'); else if(pn.precision==='county') r.issues.push('Map pin: county only — paste lat/long'); else if(pn.precision==='city') r.issues.push('Map pin approximate (city)'); }   // LLRMAP-20261117
   });
   const order=LLR_SECTIONS.map(x=>x[0]);
-  rows.sort((a,b)=>(order.indexOf(a.sec)-order.indexOf(b.sec)) || (a.sold?(a.closeTs-b.closeTs):0) || _llrTitle(a.d).localeCompare(_llrTitle(b.d),undefined,{numeric:true}));
+  const rank=r=>r.past?order.length:order.indexOf(r.sec);   // LLRPAST-20261201 — past closings after every other section
+  rows.sort((a,b)=>(rank(a)-rank(b)) || (a.past&&b.past?_llrPastCmp(a,b):0) || (a.sold?(a.closeTs-b.closeTs):0) || _llrTitle(a.d).localeCompare(_llrTitle(b.d),undefined,{numeric:true}));
   return rows;
 }
-function _llrSectionTitle(key){ if(key==='sold'){ const r=_llrQRange(_llrState().q); return _llrOrdinal(r.q)+' Quarter Sales'; } return (LLR_SECTIONS.find(x=>x[0]===key)||[key,key])[1]; }
+function _llrSectionTitle(key){ if(_llrIsPastSec(key)) return _llrPastTitle(key);   /* LLRPAST-20261201 */ if(key==='sold'){ const r=_llrQRange(_llrState().q); return _llrOrdinal(r.q)+' Quarter Sales'; } return (LLR_SECTIONS.find(x=>x[0]===key)||[key,key])[1]; }
 
 /* ---------- view ---------- */
 function _llrInjectStyles(){
@@ -60358,7 +60424,7 @@ function _llrInjectStyles(){
 }
 function _llrRowHtml(r, canEdit){
   const d=r.d, id=_mrEsc(d.id), dis=canEdit?'':'disabled';
-  const ph=_llrPhoto(d); const price=r.sold?{text:'Sold '+(_mrFmtMoney(_mrDealPrice(d))||''),src:'closing'}:_llrPriceInfo(d);
+  const ph=_llrPhoto(d); const price=r.sold?{text:_llrSoldText(r),src:_llrSalePrice(d)?'the sale price on the card':'closing'}:_llrPriceInfo(d);   // LLRPAST-20261201
   const link=_llrLink(d); const auto=_llrAutoLink(d);
   const rib=r.sold?`<span class="llr-ribbon sold">SOLD ${_mrEsc(_llrSoldDate(r.closeTs))}</span>`:(r.uc?'<span class="llr-ribbon uc">UNDER CONTRACT</span>':'<span class="llr-ribbon">AVAILABLE</span>');
   const secOpts=r.uc||r.sold?`<option>${_mrEsc(_llrSectionTitle(r.sec))}</option>`:
@@ -60418,7 +60484,7 @@ function viewLandListingReport(){
       <label><input type="checkbox" class="mr-check" ${st.includeSold?'checked':''} onchange="window._llrState().includeSold=this.checked;window._llrRenderRows()"> ${_mrEsc(_llrSectionTitle('sold'))} (closed in the quarter)</label>
       <label><input type="checkbox" class="mr-check" ${st.includeDir?'checked':''} onchange="window._llrState().includeDir=this.checked"> Advisor directory page</label>
       <label><input type="checkbox" class="mr-check" ${st.includeMap!==false?'checked':''} onchange="window._llrState().includeMap=this.checked;window._llrRenderRows()"> Listings map page</label>
-    </div></div>
+    </div>${_llrPastOpts(st)}</div>
     <div class="mr-row" style="margin-bottom:.6rem">
       <input class="mr-input" style="flex:1 1 240px;max-width:360px" placeholder="Search listings…" aria-label="Search listings" value="${_mrEsc(st.search)}" oninput="window._llrState().search=this.value;clearTimeout(window._llrSrchT);window._llrSrchT=setTimeout(window._llrRenderRows,200)">
       <label class="mr-muted" style="display:inline-flex;gap:.4rem;align-items:center;min-height:40px;cursor:pointer"><input type="checkbox" class="mr-check" ${st.issuesOnly?'checked':''} onchange="window._llrState().issuesOnly=this.checked;window._llrRenderRows()"> Only listings that need attention</label>
@@ -60435,8 +60501,8 @@ window._llrRenderRows=function(){
   const st=_llrState(); const canEdit=_llrCanEdit(); const all=_llrCollect();
   const inc=all.filter(r=>!r.excluded);
   const stats=document.getElementById('llr-stats');
-  if(stats){ const np=all.filter(r=>r.noPhoto).length, npTodo=_llrPhotoTodo(all).length, gu=inc.filter(r=>r.guessed).length; const av=inc.filter(r=>!r.uc&&!r.sold).length, uc=inc.filter(r=>r.uc).length, so=inc.filter(r=>r.sold).length, att=inc.filter(r=>r.issues.length).length, ex=all.length-inc.length;
-    stats.innerHTML=`<div class="llr-stats"><div class="llr-stat"><b>${av}</b>available</div>${st.includeUc?`<div class="llr-stat"><b>${uc}</b>under contract</div>`:''}${st.includeSold?`<div class="llr-stat"><b>${so}</b>sold in the quarter</div>`:''}<div class="llr-stat"><b>${att}</b>need attention</div><div class="llr-stat"><b>${ex}</b>left out</div>${np?`<div class="llr-stat" title="No photo on the card — left out of the PDF until one is added"><b>${np}</b>no photo</div>${canEdit&&npTodo?`<button type="button" class="mr-btn mr-btn-sm" style="min-height:40px" onclick="window._llrPhotoTasks(this)">📸 Ask advisors for photos (${npTodo})</button>`:''}`:''}${gu?`<div class="llr-stat" title="No Land Type, zoning or name clue — printing under Commercial until you pick a section"><b>${gu}</b>section guessed</div>`:''}<div class="llr-stat"><b>${_llrPagePlan(inc).length+1+(st.includeDir?_llrDirPages():0)}</b>PDF pages</div></div>`; }
+  if(stats){ const np=all.filter(r=>r.noPhoto).length, npTodo=_llrPhotoTodo(all).length, gu=inc.filter(r=>r.guessed).length; const av=inc.filter(r=>!r.uc&&!r.sold).length, uc=inc.filter(r=>r.uc).length, so=inc.filter(r=>r.sold&&!r.past).length, pa=inc.filter(r=>r.past).length, att=inc.filter(r=>r.issues.length).length, ex=all.length-inc.length;
+    stats.innerHTML=`<div class="llr-stats"><div class="llr-stat"><b>${av}</b>available</div>${st.includeUc?`<div class="llr-stat"><b>${uc}</b>under contract</div>`:''}${st.includeSold?`<div class="llr-stat"><b>${so}</b>sold in the quarter</div>`:''}${st.past?`<div class="llr-stat"><b>${pa}</b>past closing${pa===1?'':'s'}</div>`:''}<div class="llr-stat"><b>${att}</b>need attention</div><div class="llr-stat"><b>${ex}</b>left out</div>${np?`<div class="llr-stat" title="No photo on the card — left out of the PDF until one is added"><b>${np}</b>no photo</div>${canEdit&&npTodo?`<button type="button" class="mr-btn mr-btn-sm" style="min-height:40px" onclick="window._llrPhotoTasks(this)">📸 Ask advisors for photos (${npTodo})</button>`:''}`:''}${gu?`<div class="llr-stat" title="No Land Type, zoning or name clue — printing under Commercial until you pick a section"><b>${gu}</b>section guessed</div>`:''}<div class="llr-stat"><b>${_llrPagePlan(inc).length+1+(st.includeDir?_llrDirPages():0)}</b>PDF pages</div></div>`; }
   let rows=all; const q=String(st.search||'').toLowerCase().trim();
   if(q) rows=rows.filter(r=>(_llrTitle(r.d)+' '+_mrDealName(r.d)+' '+_llrAddress(r.d)+' '+(r.d.zoning||'')+' '+_llrAdvisorLabel(r.d)).toLowerCase().includes(q));
   if(st.issuesOnly) rows=rows.filter(r=>!r.excluded&&r.issues.length);
@@ -60530,6 +60596,8 @@ window._llrAccessSave=async function(btn){
 function _llrPagePlan(rows){
   const pages=[]; const order=LLR_SECTIONS.map(x=>x[0]);
   order.forEach(k=>{ const r=rows.filter(x=>x.sec===k); for(let i=0;i<r.length;i+=6) pages.push({sec:k, rows:r.slice(i,i+6)}); });
+  const past=[]; rows.forEach(x=>{ if(x.past && !past.includes(x.sec)) past.push(x.sec); });   // LLRPAST-20261201 — one section per quarter / year / advisor, in sorted order
+  past.forEach(k=>{ const r=rows.filter(x=>x.sec===k); for(let i=0;i<r.length;i+=6) pages.push({sec:k, rows:r.slice(i,i+6)}); });
   return pages;
 }
 async function _llrFonts(doc){
@@ -60563,7 +60631,7 @@ function _llrFiller(FX, type, x, y, w, h, sec, rows){
   const acTxt=ac>=100?Math.round(ac).toLocaleString('en-US'):(Math.round(ac*10)/10).toString();
   const counties=[...new Set(secRows.map(r=>String(r.d.county||'').replace(/\s*county$/i,'').trim()).filter(Boolean))];
   const one=n===1, L=s=>s+(one?'':'s');
-  const label=sec==='uc'?(one?'property':'properties')+' under contract':(sec==='sold'?(one?'property':'properties')+' sold this quarter':(sec==='new'?'new '+L('listing')+' this quarter':(sec==='featured'?'featured '+L('listing'):_llrSectionTitle(sec).replace(/ Properties$/,'').toLowerCase()+' '+L('listing'))));
+  const label=_llrIsPastSec(sec)?(one?'closed sale':'closed sales'):sec==='uc'?(one?'property':'properties')+' under contract':(sec==='sold'?(one?'property':'properties')+' sold this quarter':(sec==='new'?'new '+L('listing')+' this quarter':(sec==='featured'?'featured '+L('listing'):_llrSectionTitle(sec).replace(/ Properties$/,'').toLowerCase()+' '+L('listing'))));
   const cta=(bx,by,bw,bh)=>{ fill(LLR_RED); doc.rect(bx,by,bw,bh,'F');
     const o=st.office||'Tampa'; const ph=(typeof BIO_OFFICE_PHONES!=='undefined'&&BIO_OFFICE_PHONES[o])||'813-287-8787';
     text('THINKING OF',bx+bw/2,by+46,{size:12,w:'b',color:[255,255,255],align:'center'});
@@ -60739,11 +60807,12 @@ async function _llrBuild(progress, opts){
   // secondary links: Featured · Under Contract · Quarter Sales · Advisors
   const rowsH=Math.ceil(cats.length/perRow)*(th+gap);
   const extra=[]; if(firstPage.featured) extra.push(['Featured Properties',firstPage.featured]); if(firstPage.uc) extra.push(['Under Contract',firstPage.uc]); if(firstPage.sold) extra.push([_llrSectionTitle('sold'),firstPage.sold]);
+  { const pp=Object.keys(firstPage).filter(_llrIsPastSec).map(k=>firstPage[k]); if(pp.length) extra.push(['Past Closings',Math.min.apply(null,pp)]); }   // LLRPAST-20261201
   if(st.includeDir && (typeof _bioAdvisorList==='function') && _bioAdvisorList().length) extra.push(['Our Advisors',dirPage]);
   if(mapPages) extra.unshift(['Listings Map',mapPage]);   // LLRMAP-20261117
   if(extra.length){
-    F('s'); doc.setFontSize(10); const sep='     '; const full=extra.map(e=>e[0]+' ›').join(sep); let cx=(W-doc.getStringUnitWidth(full)*10)/2; const ly=424+rowsH+18;
-    extra.forEach((e,i)=>{ const t=e[0]+' ›'; const w=doc.getStringUnitWidth(t)*10; col(LLR_TEAL_DK); doc.text(t,cx,ly); doc.setDrawColor(LLR_TEAL_DK[0],LLR_TEAL_DK[1],LLR_TEAL_DK[2]); doc.setLineWidth(0.5); doc.line(cx,ly+2,cx+w,ly+2); doc.link(cx,ly-9,w,12,{pageNumber:e[1]}); cx+=w+doc.getStringUnitWidth(sep)*10; });
+    F('s'); const sep='     '; const full=extra.map(e=>e[0]+' ›').join(sep); let lfs=10; while(lfs>7 && doc.getStringUnitWidth(full)*lfs>W-70) lfs-=0.25;   /* LLRPAST-20261201 — one more link: shrink to fit the page */ doc.setFontSize(lfs); let cx=(W-doc.getStringUnitWidth(full)*lfs)/2; const ly=424+rowsH+18;
+    extra.forEach((e,i)=>{ const t=e[0]+' ›'; const w=doc.getStringUnitWidth(t)*lfs; col(LLR_TEAL_DK); doc.text(t,cx,ly); doc.setDrawColor(LLR_TEAL_DK[0],LLR_TEAL_DK[1],LLR_TEAL_DK[2]); doc.setLineWidth(0.5); doc.line(cx,ly+2,cx+w,ly+2); doc.link(cx,ly-9,w,12,{pageNumber:e[1]}); cx+=w+doc.getStringUnitWidth(sep)*lfs; });
   }
   text('Click a land type to jump to it — click any property photo or CLICK FOR DETAILS to open its website.',W/2,Math.min(632,424+rowsH+(extra.length?42:14)),{size:8.5,color:[120,120,120],align:'center'});
   // contact band
@@ -60775,6 +60844,7 @@ async function _llrBuild(progress, opts){
       // aerial
       const im=imgs[d.id];
       if(im){ doc.addImage(im.data,im.fmt,x,y+18,CW,IH); }
+      else if(r.past){ doc.setFillColor(55,65,81); doc.rect(x,y+18,CW,IH,'F'); fill(LLR_TEAL); doc.rect(x+CW/2-22,y+18+IH/2-34,44,3,'F'); text('SOLD',x+CW/2,y+18+IH/2+6,{size:32,w:'x',color:[255,255,255],align:'center'}); text(_llrSoldMonth(r.closeTs).toUpperCase(),x+CW/2,y+18+IH/2+26,{size:9,w:'s',color:[120,215,222],align:'center'}); }   // LLRPAST-20261201 — a closing with no photo still prints
       else { doc.setFillColor(236,238,240); doc.rect(x,y+18,CW,IH,'F'); text('Aerial coming soon',x+CW/2,y+18+IH/2+3,{size:9,color:[140,140,140],align:'center'}); }
       if(link) doc.link(x,y+18,CW,IH,{url:link});
       if(pinNo[d.id]){ const no=pinNo[d.id]; fill(r.uc?LLR_TEAL_DK:LLR_RED); doc.setDrawColor(255,255,255); doc.setLineWidth(1.4); doc.circle(x+13,y+31,9,'FD'); text(String(no),x+13,y+34.2,{size:no>99?6.5:8.5,w:'x',color:[255,255,255],align:'center'}); if(mapPage) doc.link(x+4,y+22,18,18,{pageNumber:mapPage}); }   // LLRMAP-20261117 — matches the map pin; tap → back to the map
@@ -60784,7 +60854,7 @@ async function _llrBuild(progress, opts){
       const ad=_llrAddress(d); if(ad){ text(ad,x+2,ty,{size:10,maxW:CW-4,min:7.5}); ty+=lh; }
       const z=_llrZoning(d); if(z){ text(z,x+2,ty,{size:10,maxW:CW-4,min:7}); ty+=lh; }
       if(r.sold && String(d.buyerUse||'').trim()){ text('Planned for '+String(d.buyerUse).trim(),x+2,ty,{size:10,maxW:CW-4,min:7}); ty+=lh; }   // ESH-20261116 — the buyer's intended use, like the printed Quarter Sales pages
-      const pr=r.sold?('Sold '+(_mrFmtMoney(_mrDealPrice(d))||'')).trim():_llrPriceInfo(d).text;
+      const pr=r.sold?_llrSoldText(r):_llrPriceInfo(d).text;   // LLRPAST-20261201 — the sale price
       text(pr,x+2,ty,{size:10,w:'b',color:[214,40,40],maxW:CW-4,min:7}); ty+=lh;
       // advisors — names underlined, each a mailto link
       const adv=_llrAdvisors(d);
@@ -60866,7 +60936,7 @@ window._llrGenerate=async function(mode, btn){
   finally{ done(); }
 };
 // Run fn with the Land Listing state temporarily replaced (the Eshenbaugh Report borrows the collector / page builder)
-async function _llrWithState(over, fn){ const st=_llrState(); const keep={...st}; Object.assign(st, {advisor:''}, over);   /* LLRADV-20261117 — borrowers never inherit an advisor run */ try{ return await fn(); } finally{ Object.keys(st).forEach(k=>delete st[k]); Object.assign(st, keep); } }
+async function _llrWithState(over, fn){ const st=_llrState(); const keep={...st}; Object.assign(st, {advisor:'', past:false}, over);   /* LLRADV-20261117 — borrowers never inherit an advisor run */ try{ return await fn(); } finally{ Object.keys(st).forEach(k=>delete st[k]); Object.assign(st, keep); } }
 window._llrWithState=_llrWithState; window._llrBuild=_llrBuild; window._llrCollect=_llrCollect; window._llrFonts=_llrFonts; window._llrRoundImg=_llrRoundImg;
 window.viewLandListingReport=viewLandListingReport;
 /* =======================================================
