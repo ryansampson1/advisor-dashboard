@@ -54622,8 +54622,9 @@ function viewMonthlyReports(){
       <div style="flex:1;min-width:240px">
         <div class="mr-lbl">${_mrMonthLabel(ym)} status update letter (goes in every report)</div>
         <div class="mr-note" id="mr-letter-preview">${letter?_mrEsc(letter.slice(0,160))+(letter.length>160?'…':''):'<span style="color:#b91c1c;font-weight:700">Not written yet</span> — reports can still be previewed, but Send is disabled until the letter is saved.'}</div>
+        ${_blCardMetaHtml(ym)}   <!-- BILLLETTER-20261202 -->
       </div>
-      ${currentUser.isAdmin?`<button class="mr-btn" onclick="window._mrOpenLetter()">✍️ ${letter?'Edit letter':'Write letter'}</button>`:''}
+      ${_mrCanLetter()?`<button class="mr-btn" onclick="window._blUpload()" title="Load the letter Bill emailed (Word, PDF or .txt) — it prints on every report set to Bill’s firm letter">📎 Upload Bill’s letter</button><button class="mr-btn" onclick="window._mrOpenLetter()">✍️ ${letter?'Edit letter':'Write letter'}</button>`:''}   <!-- BILLLETTER-20261202: staff + admins -->
     </div>
     <div id="mr-gate-banner"></div>   <!-- SENDGATE-20261029 -->
     <div class="mr-card">
@@ -54708,6 +54709,7 @@ window._mrRowLetter=async function(id,mode){
 
 /* ---------- firm-wide letter editor (admin) ---------- */
 window._mrOpenLetter=function(){
+  if(!_mrCanLetter()) return; window._blPending=null;   // BILLLETTER-20261202
   const st=window._mrState; const ym=st.month; const cur=_mrLetterFor(ym);
   const prev=(()=>{ const L=_mrLetters(); const keys=Object.keys(L).filter(k=>k<ym).sort(); return keys.length?L[keys[keys.length-1]].body:''; })();
   const ov=document.createElement('div'); ov.className='mr-ov fixed inset-0 flex items-center justify-center'; ov.id='mr-letter-ov';
@@ -54719,6 +54721,7 @@ window._mrOpenLetter=function(){
         ${prev?`<button class="mr-btn mr-btn-sm" onclick="document.getElementById('mr-letter-body').value=${JSON.stringify(prev).replace(/"/g,'&quot;')}">⤵ Copy last month’s letter</button>`:''}
         <button class="mr-btn mr-btn-sm" onclick="document.getElementById('mr-letter-body').value=${JSON.stringify(MR_DEFAULT_LETTER).replace(/"/g,'&quot;')}">Use standard wording</button>
       </div>
+      ${_blUploadRowHtml()}   <!-- BILLLETTER-20261202 -->
       <textarea id="mr-letter-body" class="mr-textarea" style="min-height:320px" aria-label="Letter body">${_mrEsc(cur)}</textarea>
       <div><label class="mr-lbl" for="mr-letter-sig">Signature block</label><input id="mr-letter-sig" class="mr-input" style="width:100%" value="${_mrEsc((_mrLetters()[ym]&&_mrLetters()[ym].signature)||_mrCfg().letterSignature||'Ryan Sampson, ALC, CCIM — Managing Partner / Broker of Record')}"></div>
     </div>
@@ -54727,17 +54730,17 @@ window._mrOpenLetter=function(){
   document.body.appendChild(ov);
   setTimeout(()=>document.getElementById('mr-letter-body')?.focus(),50);
 };
-window._mrCloseLetter=function(){ document.getElementById('mr-letter-ov')?.remove(); };
+window._mrCloseLetter=function(){ document.getElementById('mr-letter-ov')?.remove(); window._blPending=null; };   // BILLLETTER-20261202
 window._mrSaveLetterClick=async function(btn){
   const ym=window._mrState.month; const body=(document.getElementById('mr-letter-body')?.value||'').trim(); const sig=(document.getElementById('mr-letter-sig')?.value||'').trim();
   if(!body){ showToast('Write the letter first','error'); return; }
   const done=elcBusy(btn,'Saving…');
   try{
-    const {doc,setDoc}=_fbFns; const entry={body, signature:sig, updatedAt:Date.now(), updatedBy:currentUser?.name||''};
+    const {doc,setDoc}=_fbFns; const entry={body, signature:sig, updatedAt:Date.now(), updatedBy:currentUser?.name||'', ..._blEntryExtra(ym)};
     await setDoc(doc(_fbDb,'eos','monthlyReportLetters'), {data:{[ym]:entry}}, {merge:true});
     eosCache.monthlyReportLetters={...(eosCache.monthlyReportLetters||{}), [ym]:entry};
-    showToast('Letter saved for '+_mrMonthLabel(ym),'success'); window._mrCloseLetter(); viewMonthlyReports();
-  }catch(e){ console.error('[mr] letter',e); showToast('Could not save: '+e.message,'error'); }
+    showToast(_blSavedMsg(ym),'success',5000); window._mrCloseLetter(); viewMonthlyReports();   // BILLLETTER-20261202
+  }catch(e){ console.error('[mr] letter',e); showToast(_blSaveErr(e),'error'); }
   finally{ done(); }
 };
 
@@ -62624,6 +62627,131 @@ window._mktSeed=_mktSeed;
 { const _pm0=window._pmSweep;   // rides the admin-session sweep that already runs 12 s after the first full load
   window._pmSweep=async function(){ try{ await _mktSeed(); }catch(e){ console.warn('[mktactive] seed', e); } return _pm0 ? _pm0.apply(this, arguments) : undefined; }; }
 /* ===== MKTACTIVE_BLOCK_END ===== */
+
+/* ===== BILLLETTER_BLOCK_START ===== */
+/* =======================================================
+   📎 UPLOAD BILL'S LETTER — marker BILLLETTER-20261202
+   Ryan (2026-12-02): Bill writes the firm's monthly status letter and emails it to Krissy, so staff must be able to
+   load it into the Monthly Reports tab every month. It prints on every report whose letter choice is "Bill's firm letter".
+     · The month's letter card + the ✍️ letter pop-up are open to staff (Krissy / Nick) as well as admins.
+     · 📎 Upload Bill's letter reads the Word (.docx), PDF or .txt file Bill sent into the letter box. The greeting
+       ("Dear …") and the closing ("Sincerely, Bill …") are taken off — every report prints its own greeting and
+       "Sincerely," — and the name under the closing becomes the signature line. Nothing is saved until Save letter.
+     · Saved where the firm letter always lived: eos/monthlyReportLetters.data[YYYY-MM] = {body, signature, updatedAt,
+       updatedBy, sourceFile?, uploadedAt?, uploadedBy?}. No Firestore rule change (Krissy + Nick are already allowed).
+   ======================================================= */
+function _mrCanLetter(){ return !!(typeof currentUser!=='undefined' && currentUser && (currentUser.isAdmin||currentUser.isSuperAdmin||currentUser.isStaff)); }
+const BL_CLOSING=/^(sincerely(?: yours)?|yours (?:truly|sincerely)|very truly yours|(?:best|kind|warm|warmest) regards|regards|respectfully(?: yours)?|best|all the best|thank you|thanks|cheers|cordially)\s*[,.!]?$/i;
+const BL_GREETING=/^(dear|hello|hi|greetings|good (?:morning|afternoon|day)|to (?:our|all|my) )\b.{0,70}$/i;
+function _blNormalize(t){ return String(t||'').replace(/\r\n?/g,'\n').replace(/[   ]/g,' ').replace(/[ \t]+\n/g,'\n').replace(/\n{3,}/g,'\n\n').trim(); }
+// Letter text → {body, greeting, signature}. Only the top greeting (and the date / address lines above it) and the
+// closing + name at the bottom come off; the letter itself is never reworded.
+function _blSplit(text){
+  let L=_blNormalize(text).split('\n'); let greeting='', signature='';
+  const nonEmpty=()=>L.map((l,i)=>[l.trim(),i]).filter(x=>x[0]);
+  const top=nonEmpty().slice(0,7); const g=top.findIndex(x=>BL_GREETING.test(x[0]) && /[,:]$|^dear\b/i.test(x[0]));
+  if(g>=0 && top.slice(0,g).every(x=>x[0].length<80)){ greeting=top[g][0]; L=L.slice(top[g][1]+1); }
+  const ne=nonEmpty(); const tail=ne.slice(-7); let c=-1;
+  for(let i=tail.length-1;i>=0;i--){ if(BL_CLOSING.test(tail[i][0])){ c=i; break; } }
+  if(c>=0){
+    const after=tail.slice(c+1).map(x=>x[0]).filter(s=>!/@|https?:|www\.|\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}/i.test(s));
+    if(after.length && after[0].length<=60) signature=after[0]+(after[1]&&after[1].length<=70?' — '+after.slice(1,3).join(', '):'');
+    L=L.slice(0,tail[c][1]);
+  }
+  return { body:_blNormalize(L.join('\n')), greeting, signature };
+}
+// pdf.js text items of one page ([{s,y}], top → bottom) → paragraphs. A new paragraph starts after a taller-than-usual
+// gap, or after a short line that ends a sentence.
+function _blPdfLinesToText(items){
+  const lines=[]; let cur=null;
+  (items||[]).forEach(it=>{ const s=String(it.s==null?'':it.s); if(cur && Math.abs(it.y-cur.y)<=3){ cur.t+=' '+s; } else { cur={y:it.y,t:s}; lines.push(cur); } });
+  const LN=lines.map(l=>({y:l.y,t:l.t.replace(/\s+/g,' ').trim()})).filter(l=>l.t);
+  if(!LN.length) return '';
+  const gaps=[]; for(let i=1;i<LN.length;i++){ const d=Math.abs(LN[i-1].y-LN[i].y); if(d>0) gaps.push(d); }
+  const sorted=gaps.slice().sort((a,b)=>a-b); const med=sorted.length?sorted[Math.floor(sorted.length/2)]:0;
+  const maxLen=Math.max(...LN.map(l=>l.t.length));
+  const out=[]; let p=[LN[0].t];
+  for(let i=1;i<LN.length;i++){
+    const gap=Math.abs(LN[i-1].y-LN[i].y); const prev=LN[i-1].t;
+    const brk=(med && gap>med*1.45) || (prev.length<maxLen*0.6 && /[.!?:,]$/.test(prev));
+    if(brk){ out.push(p.join(' ')); p=[LN[i].t]; } else p.push(LN[i].t);
+  }
+  out.push(p.join(' '));
+  return out.join('\n\n');
+}
+async function _blPdfText(file){
+  if(typeof pdfjsLib==='undefined') await _mrLoadScript('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js');
+  pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  const pdf=await pdfjsLib.getDocument({data:await file.arrayBuffer()}).promise; const pages=[];
+  for(let i=1;i<=Math.min(pdf.numPages,10);i++){ const pg=await pdf.getPage(i); const tc=await pg.getTextContent(); pages.push(_blPdfLinesToText(tc.items.map(it=>({s:it.str,y:Math.round(it.transform[5])})))); }
+  return pages.filter(Boolean).join('\n\n');
+}
+async function _blReadFile(file){
+  const ext=(String(file.name||'').split('.').pop()||'').toLowerCase();
+  if(ext==='docx'){
+    if(typeof mammoth==='undefined') await _mrLoadScript('https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js');
+    const r=await window.mammoth.extractRawText({arrayBuffer:await file.arrayBuffer()}); return r.value||'';
+  }
+  if(ext==='pdf'){
+    const t=await _blPdfText(file);
+    if(t.replace(/\s+/g,'').length<40) throw new Error('this PDF is a scan with no text in it — ask Bill for the Word file, or paste the letter into the box');
+    return t;
+  }
+  if(ext==='txt') return await file.text();
+  if(ext==='doc') throw new Error('old Word .doc files can’t be read — open it in Word and save as .docx or PDF, or paste the letter into the box');
+  throw new Error('upload a Word (.docx), PDF or .txt file — or paste the letter into the box');
+}
+function _blUploadRowHtml(){
+  if(!_mrCanLetter()) return '';
+  return `<div style="display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;border:1px dashed var(--border);border-radius:8px;padding:.55rem .7rem"><button type="button" class="mr-btn" onclick="document.getElementById('mr-bl-file').click()">📎 Upload Bill’s letter</button><input id="mr-bl-file" type="file" accept=".docx,.pdf,.txt" style="display:none" aria-label="Upload Bill’s letter file" onchange="window._blOnFile(this)"><span id="mr-bl-status" class="mr-note" role="status" aria-live="polite" style="flex:1;min-width:200px">The file Bill emailed — Word (.docx), PDF or .txt. Terra reads it into the box below so you can check it, then <b>Save letter</b>. Or paste the text straight into the box.</span></div>`;
+}
+// Card under the month picker: who loaded the month's letter and from which file
+function _blCardMetaHtml(ym){
+  const L=_mrLetters()[ym]||{}; if(!L.body) return '';
+  const who=L.uploadedBy||L.updatedBy||''; const at=L.uploadedAt||L.updatedAt; const when=at?new Date(at).toLocaleDateString('en-US',{month:'short',day:'numeric'}):'';
+  const txt=L.sourceFile ? '📎 '+L.sourceFile+(who?' — uploaded by '+who:'')+(when?', '+when:'') : (who?'Saved by '+who+(when?', '+when:''):'');
+  return txt?`<div class="mr-note" style="margin-top:.2rem">${_mrEsc(txt)}</div>`:'';
+}
+// Source-file fields that ride along on Save letter (a fresh upload, else what the month already carried)
+function _blEntryExtra(ym){
+  const p=window._blPending; if(p && p.ym===ym) return {sourceFile:p.sourceFile, uploadedAt:p.uploadedAt, uploadedBy:p.uploadedBy};
+  const L=_mrLetters()[ym]||{}; return L.sourceFile?{sourceFile:L.sourceFile, uploadedAt:L.uploadedAt||0, uploadedBy:L.uploadedBy||''}:{};
+}
+function _blFirmCount(ym){
+  try{ const st=window._mrState; return _mrActiveDeals().filter(d=>{ const r=st.reports[d.id+'|'+ym]; return r!==undefined && _mrLetterChoice(r)==='firm'; }).length; }catch(e){ return 0; }
+}
+function _blSavedMsg(ym){ const n=_blFirmCount(ym); return 'Letter saved for '+_mrMonthLabel(ym)+(n?' — prints on the '+n+' report'+(n===1?'':'s')+' set to Bill’s firm letter':''); }
+function _blSaveErr(e){ const m=String((e&&e.message)||e||''); return /permission|insufficient/i.test(m) ? 'Your login isn’t allowed to save the firm letter — ask Krissy or Ryan to load it.' : 'Could not save: '+m; }
+window._blOnFile=async function(input){
+  const f=input && input.files && input.files[0]; if(input) input.value=''; if(!f) return;
+  const st=document.getElementById('mr-bl-status'), ta=document.getElementById('mr-letter-body'), sg=document.getElementById('mr-letter-sig');
+  const say=(html)=>{ if(st) st.innerHTML=html; };
+  if(!ta) return;
+  if(f.size>15*1024*1024){ say('<span style="color:#b91c1c;font-weight:700">That file is over 15 MB — a letter should be far smaller.</span>'); return; }
+  say('Reading '+_mrEsc(f.name)+'…');
+  try{
+    const r=_blSplit(await _blReadFile(f));
+    if(!r.body) throw new Error('no text was found in it');
+    if(ta.value.trim() && ta.value.trim()!==r.body){
+      const ok=await elcConfirm('Replace the letter in the box with the text from '+f.name+'?',{title:'Replace the letter?',okLabel:'Replace'});
+      if(!ok){ say('Kept the letter that was already in the box.'); return; }
+    }
+    ta.value=r.body; ta.scrollTop=0;
+    if(r.signature && sg) sg.value=r.signature;
+    window._blPending={ym:window._mrState.month, sourceFile:f.name, uploadedAt:Date.now(), uploadedBy:(currentUser&&currentUser.name)||''};
+    const n=r.body.split(/\n\s*\n/).length; const notes=[];
+    if(r.greeting) notes.push('took off the greeting “'+_mrEsc(r.greeting)+'” (each report prints its own)');
+    if(r.signature) notes.push('signature set to “'+_mrEsc(r.signature)+'”');
+    say('✅ Read <b>'+_mrEsc(f.name)+'</b> — '+n+' paragraph'+(n===1?'':'s')+(notes.length?'; '+notes.join('; '):'')+'. Check it below, then <b>Save letter</b>.');
+    ta.focus();
+  }catch(e){
+    console.error('[BILLLETTER]',e);
+    say('<span style="color:#b91c1c;font-weight:700">Could not read '+_mrEsc(f.name)+':</span> '+_mrEsc((e&&e.message)||String(e)));
+  }
+};
+window._blUpload=function(){ if(!_mrCanLetter()) return; if(!document.getElementById('mr-letter-ov')) window._mrOpenLetter(); const i=document.getElementById('mr-bl-file'); if(i) i.click(); };
+window._mrCanLetter=_mrCanLetter;
+/* ===== BILLLETTER_BLOCK_END ===== */
 
 /* =======================================================
    🔗 PORTAL LINKS IMPORT — marker PORTALLINKS-20261008
