@@ -10130,6 +10130,7 @@ const FB = {
           if(payload.mcBlast && typeof payload.mcBlast==='object') APP_CONFIG.mcBlast={...(APP_CONFIG.mcBlast||{}), ...payload.mcBlast};   // MCBLAST-20261007
           if(payload.monthlyReports && typeof payload.monthlyReports==='object'){ const _mrPrev=(APP_CONFIG.monthlyReports||{}).access; APP_CONFIG.monthlyReports={...(APP_CONFIG.monthlyReports||{}), ...payload.monthlyReports}; if(_mrPrev!==APP_CONFIG.monthlyReports.access && currentUser && typeof renderShell==='function'){ try{ renderShell(); renderCurrentView(); }catch(_){} } } // MREPORT-20261006
           if(payload.prospecting && typeof payload.prospecting==='object'){ const _pzPrev=(APP_CONFIG.prospecting||{}).access; APP_CONFIG.prospecting={...(APP_CONFIG.prospecting||{}), ...payload.prospecting}; if(_pzPrev!==APP_CONFIG.prospecting.access && currentUser && typeof renderShell==='function'){ try{ renderShell(); renderCurrentView(); }catch(_){} } }   // PROSPECT-20261120
+          if(payload.pitchDeck && typeof payload.pitchDeck==='object'){ const _pdPrev=JSON.stringify(APP_CONFIG.pitchDeck||{}); APP_CONFIG.pitchDeck=payload.pitchDeck; if(_pdPrev!==JSON.stringify(APP_CONFIG.pitchDeck) && currentUser && typeof currentView!=='undefined' && currentView==='pitchDeck' && !(window._pdState&&window._pdState.cfgDraft)){ try{ renderCurrentView(); }catch(_){} } }   // PITCHDECK-20261203
           if(payload.merch && typeof payload.merch==='object'){ const _mhPrev=JSON.stringify(APP_CONFIG.merch||{}); APP_CONFIG.merch={...(APP_CONFIG.merch||{}), ...payload.merch}; if(_mhPrev!==JSON.stringify(APP_CONFIG.merch) && currentUser && typeof currentView!=='undefined' && currentView==='merch' && !(window._mhState&&window._mhState.cfgDraft)){ try{ renderCurrentView(); }catch(_){} } }   // MERCH-20261202
           if(payload.tabGate && typeof payload.tabGate==='object'){ const _tgPrev=JSON.stringify(APP_CONFIG.tabGate||{}); APP_CONFIG.tabGate={...(APP_CONFIG.tabGate||{}), ...payload.tabGate}; if(_tgPrev!==JSON.stringify(APP_CONFIG.tabGate) && currentUser && typeof renderShell==='function'){ try{ renderShell(); renderCurrentView(); }catch(_){} } }   // TABGATE-20261130
           if(payload.buyerMatch && typeof payload.buyerMatch==='object'){ const _bmPrev=(APP_CONFIG.buyerMatch||{}).accessV2; APP_CONFIG.buyerMatch={...(APP_CONFIG.buyerMatch||{}), ...payload.buyerMatch}; if(_bmPrev!==APP_CONFIG.buyerMatch.accessV2 && currentUser && typeof renderShell==='function'){ try{ renderShell(); renderCurrentView(); }catch(_){} } }   // BUYERMATCH-20261117
@@ -11090,6 +11091,7 @@ window.toggleStaffView = () => {
   staffViewMode = !staffViewMode;
   if(staffViewMode) adminViewAsAdvisor = false; // staff view overrides advisor view
   const staffTabs = ['board','tasks','eos','comps','officeOverview','leaderboard','dashboard','exportContacts','monthlyReports','marketReports','compliance','merch'];   // REPORTSALL-20261016 · MERCH-20261202
+  staffTabs.push('pitchDeck');   // PITCHDECK-20261203
   // Tabs that exist ONLY inside staff view — leaving staff view must bounce off them
   const staffOnlyTabs = ['exportContacts'];
   if(staffViewMode && !staffTabs.includes(currentView)) currentView='board';
@@ -13014,6 +13016,7 @@ function buildNavItems(){
       {id:'drive',         label:'📁 Drive',          always:true},
       {id:'documents',     label:'📄 Documents',      advisor:true, admin:true, manager:true, staff:true},   // DOCLIB-20261015 — ELC Forms Library
       {id:'hr',            label:'👥 HR',             always:true},
+      {id:'pitchDeck',     label:'🎤 Pitch Deck',     advisor:true, admin:true, manager:true, staff:true},   // PITCHDECK-20261203 — gated by TABGATE (Ryan only until he opens it from ⚙ Access)
       {id:'merch',         label:'🛍️ Merch',          always:true},   // MERCH-20261202 — gated by TABGATE (Ryan only until he opens it from ⚙ Access)
       {id:'crm',           label:'🤝 CRM',            crm:true},
       {id:'leads',         label:'🎯 Leads',          advisor:true, admin:true, manager:true},
@@ -14960,6 +14963,603 @@ window._mhSaveCredits=async function(btn){
 window.viewMerch = viewMerch;
 /* ═══ end MERCH-20261202 ═══ */
 
+/* ═══ PITCHDECK-20261203 — 🎤 Pitch Deck tab ═══════════════════════════════════════════
+   Ryan, 2026-12-03: "We had this landowner pitch deck created. We want to add this to Terra as a new tab called pitch
+   deck. It should auto populate the advisor who is generating it, allow staff to pick an advisor if they generate it
+   (so Pat or Krissy could create for Bill) … keep them up to date in real time every time it is run."
+   The designer's 15-page "We know this land." Landowner Edition, rebuilt as a live Terra document. Every run reads:
+     • the presenting advisor         — 👤 Bio (headshot, title, designations, cell, e-mail, office)
+     • page 3  leadership letter      — by the advisor's office: Tampa = Ryan Sampson · Orlando = Austin McWilliams ·
+                                        North Florida = Bill Eshenbaugh (text + signer editable by admins)
+     • page 6  company numbers        — years since 1992 (computed), 100,000+ acres, $3B+, $1.5B+ since 2020, 1,500+
+                                        transactions since inception, 1+ per week since 2003 (editable by admins)
+     • page 9  highlighted sales      — that advisor's 4 largest closed sales by sale price (Purchase / Contract Price on
+                                        the card). Fewer than 4 → recent (24 mo) large sales in their office, then the
+                                        nearby office, then the company. Any of the 4 can be typed over by hand.
+     • page 11 where we work          — Tampa · Orlando · North Florida (Ocala north + the Panhandle); Lakeland + Ocala shared
+     • page 13 team                   — every ACTIVE advisor's 👤 Bio: headshot, title, designations, office
+     • page 15 close                  — the advisor (+ office leader) from the Bio, a QR to the Eshenbaugh Report page,
+                                        office addresses + phones
+   Storage: eos/settings.pitchDeck (admin "Deck settings" — numbers, letters, offices) and pitchDecks/{advisorUid}
+   (hand-typed sales + options for that advisor; rule in docs/pitchdeck-firestore-rules.md — until it is published the
+   edits are kept in this browser only). Output is a 16:9 HTML deck in its own window: 🖨 Save as PDF, ▶ Present,
+   ✏️ click-to-edit text. Images ship in pitch/assets. Access rides on TABGATE (Ryan only until he opens it from ⚙ Access).
+   Typed values live in window._pdState, so a live-sync rebuild never wipes them (LIVESYNC-20261029). */
+const PD_A = 'pitch/assets/';
+const PD_REPORT_URL = 'https://www.thedirtdog.com/eshenbaugh-report/';
+const PD_REPORT_SHOWN = 'www.thedirtdog.com/eshenbaugh-report';
+const PD_QR_SVG = '<svg role="img" aria-label="QR code — opens the Eshenbaugh Report page" viewBox="0 0 35 35" shape-rendering="crispEdges"><path fill="#ffffff" d="M0 0h35v35H0z"/><path stroke="#000000" d="M1 1.5h7m2 0h1m1 0h2m3 0h1m1 0h3m2 0h1m2 0h7M1 2.5h1m5 0h1m3 0h2m3 0h2m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m5 0h1M1 3.5h1m1 0h3m1 0h1m1 0h2m2 0h1m1 0h1m4 0h4m3 0h1m1 0h3m1 0h1M1 4.5h1m1 0h3m1 0h1m1 0h5m2 0h1m2 0h2m1 0h1m2 0h1m1 0h1m1 0h3m1 0h1M1 5.5h1m1 0h3m1 0h1m1 0h2m1 0h6m3 0h1m2 0h2m1 0h1m1 0h3m1 0h1M1 6.5h1m5 0h1m1 0h2m7 0h1m1 0h1m1 0h1m2 0h1m1 0h1m5 0h1M1 7.5h7m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h7M9 8.5h2m6 0h1m2 0h3M1 9.5h1m1 0h5m3 0h2m1 0h2m1 0h4m2 0h1m3 0h5M2 10.5h2m1 0h1m4 0h1m1 0h3m2 0h5m2 0h1m2 0h2m1 0h2m1 0h1M1 11.5h4m1 0h5m1 0h7m4 0h1m1 0h1m3 0h1m1 0h2M1 12.5h1m2 0h3m2 0h2m3 0h1m1 0h4m1 0h1m2 0h1m2 0h1m1 0h3m1 0h1M2 13.5h2m2 0h4m5 0h3m3 0h4m1 0h1m2 0h2M2 14.5h1m10 0h1m2 0h1m1 0h2m2 0h1m1 0h1m2 0h1m3 0h3M1 15.5h1m1 0h1m1 0h5m1 0h2m3 0h3m2 0h3m1 0h3m2 0h3M1 16.5h1m1 0h4m2 0h3m1 0h4m2 0h1m2 0h6m1 0h3M6 17.5h3m2 0h2m1 0h1m1 0h1m1 0h1m4 0h1m1 0h2m1 0h3m2 0h1M1 18.5h2m1 0h1m3 0h1m1 0h1m1 0h2m1 0h1m1 0h1m1 0h4m1 0h5m1 0h2m1 0h1M3 19.5h2m1 0h4m3 0h5m1 0h1m2 0h1m3 0h1m1 0h2m1 0h2M2 20.5h1m1 0h1m4 0h4m2 0h1m1 0h1m3 0h4m1 0h1m1 0h4m1 0h1M1 21.5h1m2 0h1m1 0h2m1 0h4m2 0h1m3 0h1m2 0h1m3 0h1m1 0h3m1 0h2M1 22.5h2m1 0h1m3 0h1m1 0h2m1 0h1m1 0h3m3 0h4m1 0h3m1 0h2m1 0h1M1 23.5h1m3 0h4m4 0h2m3 0h3m1 0h2m2 0h1m1 0h1m1 0h3M1 24.5h1m2 0h3m1 0h2m2 0h3m2 0h1m2 0h3m1 0h1m1 0h7M1 25.5h1m1 0h1m3 0h4m1 0h3m3 0h1m1 0h2m1 0h7m2 0h2M9 26.5h1m1 0h1m2 0h1m3 0h4m2 0h2m3 0h1m1 0h1m1 0h1M1 27.5h7m2 0h3m1 0h1m1 0h3m4 0h3m1 0h1m1 0h1m1 0h2M1 28.5h1m5 0h1m1 0h2m1 0h1m3 0h5m3 0h2m3 0h4M1 29.5h1m1 0h3m1 0h1m1 0h1m1 0h2m1 0h1m2 0h1m3 0h3m1 0h6m1 0h1M1 30.5h1m1 0h3m1 0h1m1 0h1m1 0h1m4 0h1m1 0h2m4 0h1m1 0h1m2 0h3m1 0h1M1 31.5h1m1 0h3m1 0h1m1 0h1m2 0h1m3 0h3m2 0h2m1 0h5m1 0h1M1 32.5h1m5 0h1m6 0h3m5 0h2m5 0h3M1 33.5h7m1 0h1m4 0h1m1 0h1m1 0h1m2 0h1m1 0h3m2 0h1m3 0h1"/></svg>';
+const PD_MAP = {"w":560,"h":520,"counties":{"Okaloosa":"M74.1,4.3l6.7,0.2l20.8,0.1l-0.5,49.9l-16.5,-1.4l-11.5,0.8z","Glades":"M438.6,320.7l20.5,0.1l0,-6.9l7,-0.1l-0.2,-6.9l15.8,0l2.2,2.8l2.8,1.6l-1,15.3l-4,14.9l-43.4,-0.1z","DeSoto":"M404,307.1l0,-10.3l34.3,-0.1l0.3,24l-29.3,-0.1l-5.3,0.3z","Dixie":"M309.3,111.9l3.3,0.1l2,-7.6l1.2,-1.5l0,-3.6l27.8,0l0,2.3l-2,3.3l0.8,4.2l-2.3,6.2l1.3,3.1l1.2,-0.4l-2.7,4l-0.5,5.6l-3,4.1l0.2,1.6l-3,2.2l0.3,1.8l-4,2.6l-1.5,-0.5l-1.8,2.8l-0.8,-4.5l-1.7,-4l-2.8,-3.1l-3.7,-0.4l-1.3,-3l-6,-3.3l0,-7.7z","Martin":"M500.2,307.2l27.6,0l0,-4.5l6,0.1l2.5,5.5l1.5,6.3l1.7,3.1l2.6,8l-4.3,0l0,1.1l-52.1,-0.2l14.5,-12.7z","Hardee":"M404.3,272.6l34.3,0l-0.3,24.1l-34.3,0.1z","Bay":"M129.2,53.6l2,-1.7l5.7,0l2.1,-2.4l25.5,0.3l0.3,-10.6l3.5,0l3.5,0l-0.5,29.7l0.2,22.3l-2.7,-2.1l-4.3,-0.9l-3.8,-2.8l-4,-4.9l-6.7,-3.3l-5.5,-4.7l-10.3,-6.6l-5,-2.5z","Flagler":"M441.3,115.5l13.8,-0.3l4,-3l3.8,-0.7l7.8,19.6l-3.8,1.3l0.5,11.6l-18.8,0.4l-0.2,-11.1l-0.8,0.1l-3,0.1l-0.8,-3.9l-2.5,-4.3z","Orange":"M448.9,182.4l-0.5,3.8l-2.8,1.9l0.2,5.8l9.1,0.1l0,2.3l23.8,-0.2l2.5,0.6l1.2,5.2l3.8,2.9l0.5,2.5l-2,3.1l2.7,6.8l-55.6,0l0,-33.4l0.8,-1.5z","Walton":"M101.6,4.6l14.1,0l10.7,0l-0.2,23.5l13.5,0.1l-1.7,3.2l-3.3,2.2l0,3.2l2.5,3.4l-0.5,2.9l2,2.3l-3,3.8l-4.3,0.3l-2.2,4.1l0,9.8l-6.8,-2.8l-14.5,-4.9l-6.8,-1.2z","Pasco":"M360.7,210.4l29.5,-0.1l0.3,-3.5l13.8,0l-0.3,13.1l0,4.3l-3.5,0l0,6.9l-21.3,0.1l-16.8,-0.2l-10.5,0.1l2.8,-3.7l0.2,-2.8l2,-3l0,-2.6l1.8,-3.4l0,-2.7zM350.1,231.1l-2.2,0l0,-3.6l2.2,-0.1z","St. Lucie":"M500.2,279.5l25.1,0.1l1.7,4.5l2.8,9.5l4,9.2l-6,-0.1l0,4.5l-27.6,0z","Washington":"M139.7,28.2l1.5,-2.9l0,-4.3l5,0.2l1,3.5l8.3,0.2l-0.3,-2.2l1.5,-4.9l8.3,0.1l0,3.6l3.5,0l-0.2,17.7l-3.5,0l-0.3,10.6l-25.5,-0.3l-2.1,2.4l-5.7,0l-2,1.7l2.2,-4.1l4.3,-0.3l3,-3.8l-2,-2.3l0.5,-2.9l-2.5,-3.4l0,-3.2l3.3,-2.2z","Sumter":"M386.2,168.4l25.1,0.1l0,32.5l-0.3,16.3l0,3l-4.5,-1.3l-2.5,0.9l0.3,-13.1l0,-3.4l-3,-0.3l-3.1,-3.2l-5,-0.7l-4.5,-6.6l1,-0.8l0.8,-4l4.2,-3.3l1.5,-2.7l-1,-2.3l-6.2,-6z","Palm Beach":"M485.7,326.6l52.1,0.2l0,-1.1l4.3,0l3.2,13.6l-0.2,15.8l-1.8,11.7l-1,9.6l-9,-0.5l-6.5,-2.1l0,1.6l-40.6,0l-0.5,-32z","Alachua":"M361.9,98.8l5,-3l0.8,-3.9l3.2,-2l7.8,1.4l1.5,2.8l4.3,0.7l4.5,2.9l5.7,-0.4l4,1l1.6,4.3l2.2,0.5l1.5,4.7l0.3,3.9l-0.3,15.9l0,2.5l-5.5,0.4l-4,1.1l-1.3,-0.8l0,-4.2l-13.5,-0.2l-10.5,0.5l0,-4.7l-7,0.2l0,-2.3l0,-20.7z","Lafayette":"M312.6,64.1l8.2,0l0,6.1l1.5,5.7l3,1.6l1.8,-1.3l6.3,2.3l0.2,1.3l3.8,2.7l0.5,1.7l3,1.4l2.2,2.9l0.3,2.9l3.2,2.8l-1,4.8l-2,0.3l-27.8,0l-2.2,0.1l0,-5.3l-1.3,0z","Okeechobee":"M467.9,272.8l18.8,0.2l6.5,-0.2l0.2,6.7l6.8,0l0,27.7l0,6.7l-14.5,12.7l1,-15.3l-2.8,-1.6l-2.2,-2.8l-3.5,-3.2l-0.3,-3.4l-1.7,-0.6l-1.8,-3l1,-1.5l-3.2,-2.1l-1.3,0.5l-3,-2.5l0.2,-1.8l-4.7,-4.4l-0.5,-3l5,-5.5z","Hernando":"M361.4,189.6l17.3,0l0,2.3l11,-0.1l-1,0.8l4.5,6.6l5,0.7l3.1,3.2l3,0.3l0,3.4l-13.8,0l-0.3,3.5l-29.5,0.1l1,-4.1l-0.5,-2.8l1.2,-5.7l-1.5,-4.5z","Charlotte":"M381.7,327.6l8.5,0.1l0,-6.9l13.8,0.1l5.3,-0.3l29.3,0.1l-0.3,20.7l-34.5,-0.1l0.5,-2.5l-0.5,-5.7l-2,-1l0,-2.7l2,-0.6l-1,-2.1l-3,0.2l-1.3,2.3l-2.8,0.7l2,9.9l-5,1.7l-3.7,-1.7l-1.3,-2.9z","Lee":"M403.8,341.3l34.5,0.1l0,20l0.3,7.1l-6.8,0.1l0,8.1l-11.3,0.1l-1.7,-1.1l-1.8,-3.8l-7,-7.6l-2.7,-0.6l-0.3,-3.5l-3,-1.5l0,4.3l-3.5,0.7l-0.2,-4.4l-2.1,-7.6l-3,-3.4l0.8,-1.6l3.3,0.2l2.2,2.6zM389.5,347l1.2,1.2l4.8,14.1l2,1.9l4.3,1.7l1.7,-1.1l3.5,1.4l-3.5,2.1l-2.2,0l-5.3,-3.3l-1.8,-1.9l-3.2,-7.7l-1.5,-5.1zM389,339.8l3.7,1.7l-2.2,0.4l-1.3,3.4z","Lake":"M411.3,168.5l20.5,-0.1l0,-7l1.5,0l-0.2,-18.2l1.7,5.6l3.8,0.5l2,1.8l2.2,6.3l2.5,0.2l0.5,2.6l7.3,6.3l0,7l-1,1.4l-3.5,4.3l0.3,3.2l-16.3,-0.1l-0.8,1.5l0,33.4l-9.3,0.1l0,-1.3l-4.5,0l0,1.3l-7,0l0.3,-16.3z","Suwannee":"M320.8,64.1l2.8,-4.2l-0.3,-2.6l3,-3.3l1,-2.6l5.1,-1.7l0.5,1l5.2,-0.3l2.5,1l5.8,4.2l6,2.3l0.3,28.3l2.2,1.6l-2.7,2.7l-4.6,1.8l-1,1.9l-3.2,-2.8l-0.3,-2.9l-2.2,-2.9l-3,-1.4l-0.5,-1.7l-3.8,-2.7l-0.2,-1.3l-6.3,-2.3l-1.8,1.3l-3,-1.6l-1.5,-5.7z","Levy":"M326.6,142.2l1.8,-2.8l1.5,0.5l4,-2.6l-0.3,-1.8l3,-2.2l-0.2,-1.6l3,-4.1l0.5,-5.6l2.7,-4l11.6,0.4l1,1.8l7,-0.1l0,2.3l7,-0.2l0,4.7l10.5,-0.5l0.3,21.6l-9.3,0.1l0,13.6l-4.3,1.2l-1.2,1.6l-5.3,-1.9l-1.7,0.2l-3.3,3l0,-4.9l-4,-1.7l1.3,-2.3l-0.3,-3.4l-1.8,-0.9l-11.7,-1.5l-2.3,3.5l-1.7,0.2l-2.3,-6.8l0.8,-3.1l-3.5,-2.2z","Nassau":"M414.8,18.7l2.2,2.2l4.3,0.2l4.5,2l1.8,1.7l8.2,1.3l4.3,1.3l3.5,-1l3.3,1.3l1,0.9l-1,7.9l0,7.3l-5.1,-4.6l-1,3.3l-3.2,-0.9l-0.5,-2.1l-2,0.8l0.5,-2.5l-4.5,1.9l-3.8,-0.9l-1,3.1l-1.7,-0.1l-4.8,5.5l-15.3,15.7l0,-7.2l1,-1.8l-0.2,-4l1.5,-3.3l0.7,-8.3l-3,-6.3l1,-4.2l-0.2,-3.4l2,-1.1l-1,-1.7l3,0.5l2.2,-4.1z","Madison":"M295.5,32.4l17.8,1.1l5.8,0.5l2.5,9.4l-0.5,3.4l2,1.4l-0.5,2.7l3,1.1l0.7,2l-3,3.3l0.3,2.6l-2.8,4.2l-8.2,0l-7,0l0,-3.6l-24.6,0.1l2.3,-2.3l-1.3,-1.7l0.8,-2.7l2.5,0l2.5,-3.9l-1,-5.9l4.5,-3.7l2.5,0l2.2,-2.3z","Columbia":"M352.2,90.5l2.7,-2.7l-2.2,-1.6l-0.3,-28.3l3.5,1.6l4,-1.3l3,-5l-1.2,-4.8l-2.5,-1.7l-2,-6.8l2.7,-3.2l7.3,0.5l8.8,0.7l0,36.2l0.2,2.5l-4.5,2.4l-1.8,4.5l-2.2,2.3l3.2,4.1l-3.2,2l-0.8,3.9l-5,3l-5.2,-2.4l-2.3,-3l-0.2,-2.5z","Calhoun":"M171.8,39.2l14.8,0.3l0.2,-3.6l16.5,0.1l-4,6.7l-0.7,5.5l1.2,1.2l-3.5,1.7l1.3,0.9l-4.8,14.6l-2.2,2.3l-19.3,0z","Citrus":"M370.7,161.7l5.3,-0.2l2.7,2.7l5.5,2l2,2.2l2.8,5.1l6.2,6l1,2.3l-1.5,2.7l-4.2,3.3l-0.8,4l-11,0.1l0,-2.3l-17.3,0l-3.2,-2.1l1,-2.9l-2.3,-7.4l3,-4.4l-3.2,-5.4l-1.8,-1.6l3.3,-3l1.7,-0.2l5.3,1.9l1.2,-1.6z","Franklin":"M221.6,101.6l7.3,-3.2l0,2l-4,2.5l-2.8,0.4zM196.8,87.4l1.3,-3.4l32.3,0.2l2,1.8l3.3,-1.1l2.2,2l6.8,1.4l-0.3,4.9l-2.5,0.5l-3.7,-1.1l-1.3,-1.8l-6,1.5l-7.8,5.1l-16.3,9.1l-1.5,-0.1l1.8,-3.1l-2.5,-0.8l-1.8,2.7l-3.7,2.8l-9,0l3.2,3.3l0.5,2.7l4,1.5l7.5,-3.7l7.3,-2.7l6.8,-5.8l0.7,0.9l-6,5.6l-7,3l-8.8,4.5l-3,1l-2.5,-2.3l-4,-1.5l-6,-3.5l1.5,-2.7l6.8,-5.2l4.7,-0.3l1.3,-2.2l-2.3,-8.3l2.5,-3.3z","Gadsden":"M208.1,27.5l33.8,1.8l6.8,0.3l-3.8,7.3l-2.5,1.2l-1.2,4.2l-0.5,3.7l-1.5,1.6l-7.1,1l-8.7,5.1l-2.5,0l0,-2.3l-2.3,0l0,-3.5l-4.7,0l0,-4.8l-2.5,-1.1l-4.6,0l0,-5.9l-3.5,-0.1l1.8,-1z","Gulf":"M171.5,91.2l-0.2,-22.3l19.3,0l-2.8,8.8l1.3,0.4l0,3.5l1.5,1.6l6,2.9l0.2,1.3l0.5,1.6l-2.5,3.3l2.3,8.3l-1.3,2.2l-4.7,0.3l-6.8,5.2l-1.5,2.7l-4.5,-0.5l-4.3,1.9l-3.2,-6.4l-1.3,-8.3l2,-2.9l0,7.3l1.5,6.3l1.8,1.5l2.5,-2.7l0.2,-6.7z","Jefferson":"M263.2,63l0,-13l2.3,-3.2l0,-3.9l4.5,0l-2,-7.1l0,-5.1l18.3,1.2l9.2,0.5l0.5,5.7l-2.2,2.3l-2.5,0l-4.5,3.7l1,5.9l-2.5,3.9l-2.5,0l-0.8,2.7l1.3,1.7l-2.3,2.3l-1.3,1.8l-5.5,2.8l-1,4.6l-1.5,0.2l-2.7,8.3l-2.3,-1.5l-3.7,0.6z","Pinellas":"M350.1,231.1l1,8.7l2.3,0.5l-0.5,-7.6l-1,-1.6l10.5,-0.1l0.3,12.1l-2.8,-0.6l0.3,4.4l-2.8,1.9l2.8,2.5l4,0.4l2.7,7.5l-2.5,2.9l0,4.2l-1,1.8l-5.2,0.4l-0.8,2.2l1.8,2.5l-2.3,2.1l-1,-2.7l0.5,-5.7l-3.5,-5.7l-2.3,-1.8l-2,-3.9l1.5,-12.4l-1.2,-4.5l-1,-7.5z","Clay":"M404.5,70l25.8,-0.3l0,5.6l-0.7,6.3l0.5,2.2l5.5,4.3l-0.3,3.8l2,6l-16.3,0.3l-3.5,3l-3.2,0.5l-2,3.7l-4.8,0.6l-3,1.7l0.3,-2.3l-0.3,-31.9z","Santa Rosa":"M47.5,4.1l26.6,0.2l-1,49.6l-8.6,1.3l0,-1.3l-10.7,1.9l-7.3,2.3l-3.7,-1.2l0.2,-2.8l5.3,-1.8l2,-7.6l-2.3,-2.9l-3.7,-1.6l-3.3,-4.6l-1,-8.5l-2,-0.2l-0.8,-5.5l1.3,-2.1l-1.5,-2.8l2.2,-3.3l-0.2,-3l2.2,-0.5l1.8,-2.5z","Seminole":"M448.9,182.4l-0.3,-3.2l3.5,-4.3l0.8,2.5l2.5,1.1l6.7,0.1l0.5,1.9l2.8,2.2l2.7,-0.8l2.3,-2.9l2.8,1.2l1,3.1l-0.8,1.9l3.3,4.5l-0.3,1.5l2.3,4.9l-23.8,0.2l0,-2.3l-9.1,-0.1l-0.2,-5.8l2.8,-1.9z","Volusia":"M430.3,139.3l16.3,-4.4l1,-1.5l0.8,-0.1l0.2,11.1l18.8,-0.4l-0.5,-11.6l3.8,-1.3l3.7,9.6l7.3,15.7l14.8,25.5l-16.6,0.1l0.3,14.1l-1.5,0l-2.3,-4.9l0.3,-1.5l-3.3,-4.5l0.8,-1.9l-1,-3.1l-2.8,-1.2l-2.3,2.9l-2.7,0.8l-2.8,-2.2l-0.5,-1.9l-6.7,-0.1l-2.5,-1.1l-0.8,-2.5l1,-1.4l0,-7l-7.3,-6.3l-0.5,-2.6l-2.5,-0.2l-2.2,-6.3l-2,-1.8l-3.8,-0.5l-1.7,-5.6z","Monroe":"M513,463.3l0,-2.1l5.3,-0.7l1.7,-1.3l1.3,-4.1l2.7,1.3l3.3,-2.3l1.5,-2.6l1.2,0.8l-5.2,9.2l-2.3,5.4l-6.3,6.2l-8.5,9.2l-6,4.3l-0.7,-0.8l8.5,-8l3.5,-2.7l1.7,-3.5l0.8,-5.4l1.2,-2.1l-1.5,-1.5zM495.2,489.7l3.5,-4l1.3,2.2l-3.5,2.9zM488.2,493.8l2.2,-2.5l2.8,-0.3l-1.3,2.2zM469.1,501.2l13.1,-5.9l1.5,2l-11.3,5.2zM445.1,416.6l41.6,-0.1l0,34.2l0.7,-0.1l0.3,14.5l-3,1.1l0,1.8l-6.8,1.2l-5.7,0.4l-4.3,-3.5l-2,-4.5l0.5,-5.2l1.5,-4l1.5,0.2l-0.5,-3.3l-3,-6.4l-2.8,-3.1l0.5,-2.3l-2,-4.1l-2.7,-2.1l-1.3,-5.7l-1.5,-1.2l-2.7,1l-2.3,-6.7zM421,511.8l4.8,-6.9l5,-3.1l6.3,-2.8l0.7,-1.5l9.1,-4.4l9.5,4.4l1,3.5l3.5,2.8l-1,0.7l-10,3.2l-0.8,-1.8l-6.8,0.3l-0.7,1.6l-11.5,4.8l-9.1,1zM407,513.8l9.8,-1.6l-2.5,2.9l-4.3,0.9l-3.2,-0.5zM396.5,512.3l1.5,-2.3l3,0.7l-1.2,2.7zM342.9,507l3.7,-0.9l1,1.5l-5,0.7z","St. Johns":"M430.3,75.3l4,-1l5.8,1.1l0,1.3l7.5,-0.1l-0.2,-11.9l4,0l4.7,22.9l3.3,8.9l0,3.5l3.5,11.5l-3.8,0.7l-4,3l-13.8,0.3l-0.2,-11.1l-2.8,-3.5l-1,-3l-2,-6l0.3,-3.8l-5.5,-4.3l-0.5,-2.2z","Osceola":"M431.8,217.2l55.6,0l0,20.2l-0.5,0.6l0,20.7l-1,0l0.8,14.3l-18.8,-0.2l-0.3,-5.3l-4.5,-8.7l-1.5,-1.6l-5,-1.6l-0.5,-4.7l-4.5,-4.5l-0.7,-2l-2,0.4l-3.3,-4.2l4.8,1.9l0.7,1.2l1,-3.9l1.5,-1.8l-7.8,0l0,-4.7l-4.7,0.1l0,-4.6l-2.3,-4.6l-7,0z","Sarasota":"M363.2,292.8l27.3,0.3l-0.3,13.8l13.8,0.2l0,13.8l-13.8,-0.1l0,6.9l-8.5,-0.1l-4.7,-8.9l-2.3,-6.4l-4.8,-9.4z","Gilchrist":"M343.6,99.3l2,-0.3l1,-4.8l1,-1.9l4.6,-1.8l2,0.4l0.2,2.5l2.3,3l5.2,2.4l0.3,0.6l0,20.7l-7,0.1l-1,-1.8l-11.6,-0.4l-1.2,0.4l-1.3,-3.1l2.3,-6.2l-0.8,-4.2l2,-3.3z","Hendry":"M438.3,341.4l43.4,0.1l4,-14.9l0,16.8l0.5,32l0,5.8l-27.1,0.5l-0.2,-20.6l-20.6,0.3z","Highlands":"M438.6,272.6l29.3,0.2l0,3.6l-5,5.5l0.5,3l4.7,4.4l-0.2,1.8l3,2.5l1.3,-0.5l3.2,2.1l-1,1.5l1.8,3l1.7,0.6l0.3,3.4l3.5,3.2l-15.8,0l0.2,6.9l-7,0.1l0,6.9l-20.5,-0.1l-0.3,-24z","Indian River":"M486.9,258.7l25.1,0l1.2,-2.5l3.3,-0.5l4.3,9.5l4.5,14.4l-25.1,-0.1l-6.8,0l-0.2,-6.7l-6.5,0.2l-0.8,-14.3z","Manatee":"M369.2,272.7l35.1,-0.1l-0.3,24.2l0,10.3l-13.8,-0.2l0.3,-13.8l-27.3,-0.3l-3.5,-3.7l-1,-4l-2.5,-4.1l2.5,1.3l0.2,2l3.8,-2l2.5,-4.9l3,-1.9z","Union":"M376,74.1l22,-0.6l-0.3,2.7l-5.5,6.1l-2.5,0.5l-3.2,5.8l-7.8,2.7l-7.8,-1.4l-3.2,-4.1l2.2,-2.3l1.8,-4.5l4.5,-2.4z","Duval":"M404.5,63l15.3,-15.7l4.8,-5.5l1.7,0.1l1,-3.1l3.8,0.9l4.5,-1.9l-0.5,2.5l2,-0.8l0.5,2.1l3.2,0.9l1,-3.3l5.1,4.6l2.2,2.3l1,6.6l0.3,7.9l1,4.1l-4,0l0.2,11.9l-7.5,0.1l0,-1.3l-5.8,-1.1l-4,1l0,-5.6l-25.8,0.3z","Wakulla":"M218.6,60.9l32.1,-0.3l0.7,2.4l11.8,0l-0.2,14.4l-5.5,1.8l-7.8,-2l-0.3,2.4l-6.5,4.8l1.8,3.9l-6.8,-1.4l-2.2,-2l-3.3,1.1l-2,-1.8l-3.3,-1.5l-2.5,-2.7l-3,-5.2l0,-4.4l-2,-5.1l-2.7,-1.6z","Jackson":"M163.8,4.3l0.7,0l33.8,-0.3l1.5,5.5l2.8,3.7l0.5,5.8l1.5,5.2l2.7,2l0.8,1.3l-3,7.5l-1.8,1l-16.5,-0.1l-0.2,3.6l-14.8,-0.3l-3.5,0l0.2,-17.7l-3.5,0l0,-3.6l-8.3,-0.1l0.3,-2.3l4.8,-9.3z","Leon":"M223.4,53.7l8.7,-5.1l7.1,-1l1.5,-1.6l0.5,-3.7l1.2,-4.2l2.5,-1.2l3.8,-7.3l13.8,0.8l5.5,0.3l0,5.1l2,7.1l-4.5,0l0,3.9l-2.3,3.2l0,13l-11.8,0l-0.7,-2.4l-32.1,0.3l-0.2,-2.7z","Escambia":"M17.2,4.3l30.3,-0.2l-4.5,3.1l-1.8,2.5l-2.2,0.5l0.2,3l-2.2,3.3l1.5,2.8l-1.3,2.1l0.8,5.5l2,0.2l1,8.5l3.3,4.6l3.7,1.6l2.3,2.9l-2,7.6l-5.3,1.8l-0.2,2.8l3.7,1.2l7.3,-2.3l10.7,-1.9l0,1.3l-16.2,3.4l-8.1,1l-1.7,-0.7l-15.8,3.6l3.8,-1.8l-1.8,-1.7l2.3,-1l2,-5.7l4.5,-2.5l-5,-3.5l-0.8,-3.9l3.8,-7.1l-0.8,-4.8l-9,-5.5l-0.7,-2.9l-5.8,-5.5l-0.5,-1.6l3.2,-8.1z","Miami-Dade":"M528.8,451.5l4.7,-10.3l1.8,-2.7l0,2.7l-2,5.5l-3.3,5.6zM486.7,416.5l0,-13.5l13.5,0l0,1.7l25.8,0l1,-1l12.3,-0.4l0,10.4l-0.8,5.3l-1.7,5.4l0,2.9l-1.5,-1.5l0.7,-3.4l-1.2,-1.3l-4,1.7l-2.5,6.7l-1.5,1.2l-0.3,4.2l-2,2.7l-0.5,5.2l1.3,2.2l-0.5,3l1.5,1.1l-2,3.5l-3,2.5l-1.3,4.1l-1.7,1.3l-5.3,0.7l0,2.1l-1.8,-1.7l-1.5,1.2l-8.5,1.5l-3.5,2.7l-2.2,0.4l-4.6,-3l-3.2,0.7l-0.3,-14.5l-0.7,0.1z","Bradford":"M378.7,91.3l7.8,-2.7l3.2,-5.8l2.5,-0.5l5.5,-6.1l0.3,-2.7l6.5,0l0.3,31.9l-0.3,2.3l-0.5,0.1l-1.5,-4.7l-2.2,-0.5l-1.6,-4.3l-4,-1l-5.7,0.4l-4.5,-2.9l-4.3,-0.7z","Taylor":"M281,60.6l24.6,-0.1l0,3.6l7,0l-0.3,30l1.3,0l0,5.3l2.2,-0.1l0,3.6l-1.2,1.5l-2,7.6l-3.3,-0.1l-3,-0.8l-2.5,-2.6l-3.3,-1.2l-3.2,-4.2l0,-2.9l-2.3,-2.4l-1.2,-3.5l-3.5,-3.1l-7,-4.3l-10.1,-4.9l-4.2,-3.7l2.7,-8.3l1.5,-0.2l1,-4.6l5.5,-2.8z","Broward":"M486.2,375.4l40.6,0l0,-1.6l6.5,2.1l9,0.5l-1,6.9l-2,20l-12.3,0.4l-1,1l-25.8,0l0,-1.7l-13.5,0l-0.5,-21.8z","Polk":"M404,219.9l2.5,-0.9l4.5,1.3l0,-3l7,0l0,-1.3l4.5,0l0,1.3l9.3,-0.1l0,7l7,0l2.3,4.6l0,4.6l4.7,-0.1l0,4.7l7.8,0l-1.5,1.8l-1,3.9l-0.7,-1.2l-4.8,-1.9l3.3,4.2l2,-0.4l0.7,2l4.5,4.5l0.5,4.7l5,1.6l1.5,1.6l4.5,8.7l0.3,5.3l-29.3,-0.2l-34.3,0l0,-20.6l-0.3,-1.5l0,-19.4l-3.5,0l0,-6.9l3.5,0z","Brevard":"M496.5,181.9l1.5,2.7l9.5,13.7l1,4.3l2.5,5.7l-4.5,3.9l-1,3.6l-0.3,6l1.3,8.8l1.5,6.5l4,9.9l4.5,8.7l-3.3,0.5l-1.2,2.5l-25.1,0l0,-20.7l0.5,-0.6l0,-20.2l-2.7,-6.8l2,-3.1l-0.5,-2.5l-3.8,-2.9l-1.2,-5.2l-2.5,-0.6l1.5,0l-0.3,-14.1z","Hamilton":"M319.1,34l9.5,0.6l31.3,2.1l-2.7,3.2l2,6.8l2.5,1.7l1.2,4.8l-3,5l-4,1.3l-3.5,-1.6l-6,-2.3l-5.8,-4.2l-2.5,-1l-5.2,0.3l-0.5,-1l-5.1,1.7l-1,2.6l-0.7,-2l-3,-1.1l0.5,-2.7l-2,-1.4l0.5,-3.4z","Collier":"M418.8,375.7l1.7,1.1l11.3,-0.1l0,-8.1l6.8,-0.1l-0.3,-7.1l20.6,-0.3l0.2,20.6l27.1,-0.5l0.5,21.8l0,13.5l-41.6,0.1l-0.3,-1l-5.2,-2.6l-5.3,-3.6l-2.7,0.8l-2,2.6l-4,-8.4l-3.8,-9.8l-1.3,-11.6z","Baker":"M376,37.9l2.7,0.2l14.3,1l-1.3,1l0.5,4l1.8,1.8l-0.8,4.9l2.8,5.3l4.8,-0.8l3.7,0.5l0,7.2l0,7l0,3.5l-6.5,0l-22,0.6z","Liberty":"M190.6,68.9l2.2,-2.3l4.8,-14.6l-1.3,-0.9l3.5,-1.7l-1.2,-1.2l0.7,-5.5l4,-6.7l3.5,0.1l0,5.9l4.6,0l2.5,1.1l0,4.8l4.7,0l0,3.5l2.3,0l0,2.3l2.5,0l-5,4.5l0.2,2.7l-1.7,2.8l2.7,1.6l2,5.1l0,4.4l3,5.2l2.5,2.7l3.3,1.5l-32.3,-0.2l-1.3,3.4l-0.2,-1.3l-6,-2.9l-1.5,-1.6l0,-3.5l-1.3,-0.4z","Holmes":"M126.4,4.6l37.4,-0.3l-2,1.9l-4.8,9.3l-0.3,2.3l-1.5,4.9l0.3,2.2l-8.3,-0.2l-1,-3.5l-5,-0.2l0,4.3l-1.5,2.9l-13.5,-0.1z","Putnam":"M404,107.8l0.5,-0.1l3,-1.7l4.8,-0.6l2,-3.7l3.2,-0.5l3.5,-3l16.3,-0.3l1,3l2.8,3.5l0.2,11.1l0,9.8l2.5,4.3l0.8,3.9l3,-0.1l-1,1.5l-16.3,4.4l1.8,-1l-1,-2.8l-5,0.1l0,-4.7l-2.3,0l-0.2,-4.6l-4.6,0.1l0,-2.8l-6.2,0.4l-5,1.1l-3.8,2.5l0.3,-15.9z","Marion":"M379.7,126.4l13.5,0.2l0,4.2l1.3,0.8l4,-1.1l5.5,-0.4l0,-2.5l3.8,-2.5l5,-1.1l6.2,-0.4l0,2.8l4.6,-0.1l0.2,4.6l2.3,0l0,4.7l5,-0.1l1,2.8l-1.8,1l2.8,3.9l0.2,18.2l-1.5,0l0,7l-20.5,0.1l-25.1,-0.1l-2,-2.2l-5.5,-2l-2.7,-2.7l-5.3,0.2l0,-13.6l9.3,-0.1z","Hillsborough":"M362.4,231l16.8,0.2l21.3,-0.1l3.5,0l0,19.4l0.3,1.5l0,20.6l-35.1,0.1l2.2,-3.8l3.3,-2.3l-0.5,-1.6l3.5,-1.7l2.8,-5.7l-1.3,-5.1l-5.5,-1.4l1.2,7.6l-5.5,-2l1.5,-2.3l-0.2,-4.4l-1.3,-2.7l-5.5,-2.5l-1.2,-1.7z"},"cities":{"Pensacola":[43.8,51.1],"Tallahassee":[248.8,49.7],"Jacksonville":[432,58.3],"Gainesville":[385.3,113.1],"Ocala":[398.2,150.3],"Orlando":[451.3,202.1],"Lakeland":[411.5,241.6],"Tampa":[376.1,248.6],"Fort Myers":[416.9,351.5],"Vero Beach":[519.9,273.2],"Panama City":[152.5,72.2]}};
+const PD_OFFICES = ['Tampa','Orlando','North Florida'];
+const PD_NEAR = { 'Tampa':['Orlando','North Florida'], 'Orlando':['Tampa','North Florida'], 'North Florida':['Tampa','Orlando'] };
+// Where We Work — county → office. Anything not listed is North Florida ("Ocala north and all of the Panhandle").
+const PD_REGION = {
+  tampa:   ['Citrus','Hernando','Pasco','Pinellas','Hillsborough','Manatee','Sarasota','Charlotte','Lee','DeSoto','Hardee','Highlands'],
+  orlando: ['Orange','Seminole','Osceola','Lake','Sumter','Volusia','Brevard','Indian River'],
+  shared:  ['Polk','Marion'],
+  none:    ['Collier','Hendry','Glades','Okeechobee','St. Lucie','Martin','Palm Beach','Broward','Miami-Dade','Monroe']
+};
+const PD_DEFAULTS = {
+  founded: 1992,
+  stats: { acres:'100,000+', total:'$3B+', recent:'$1.5B+', deals:'1,500+', pace:'1+', avg:'$2M' },
+  chart: { 2020:500, 2021:690, 2022:950, 2023:1500, 2024:2000, 2025:2450, 2026:3000 },   // $M, as drawn on the designer's deck
+  letters: {
+    'Tampa': { signer:'ryan@thedirtdog.com', heading:'A Letter From Tampa Leadership', closing:'With gratitude,',
+      body:"For more than 30 years, Eshenbaugh Land Company has done one thing: sell Florida land. I joined the firm in 2005, and in the two decades since I have learned that every piece of land comes with a story — a family, a business, a plan for what comes next. When it's time to make a decision about yours, you deserve more than a broker. You deserve a team that will listen first, tell you the truth, and stand firmly in your corner.\n\nWhat makes ELC different is focus. Land is all we do. Our Tampa advisors have closed everything from single outparcels to master-planned communities, and many of us hold the land industry's top credentials. We know who the buyers are, how they underwrite a deal, and what it takes to get from a signed contract to the closing table — and we put that knowledge to work for one side only: yours.\n\nBut experience is only half of it. We hold ourselves to five values — ethics, education, experience, engagement and enthusiasm — and we treat your land as if it were our own, protecting your interests at every turn.\n\nI look forward to walking your land with you." },
+    'Orlando': { signer:'austin@thedirtdog.com', heading:'A Letter From Orlando Leadership', closing:'With gratitude,',
+      body:"For more than 30 years, Eshenbaugh Land Company has been a name landowners in Florida turn to when the stakes are highest. Land is personal — whether it's been recently obtained as an investment or in your family for generations. When it's time to make a decision, you deserve more than a broker. You deserve a team that will listen to your needs, tell you the truth, and stand firmly in your corner.\n\nWhat makes ELC different is who sits on our side of the table. Many of our Central FL advisors came up as land developers - home builders, apartment developers, engineers, and more. We know exactly how the other side underwrites a deal, reads the market, and finds its margin — because that used to be our seat. We chose to cross the aisle and put that knowledge to work for you, the landowner, instead. No other brokerage platform can say the same.\n\nBut experience is only half of it. This team is built on servant hearts — people who genuinely want to help individuals and families navigate one of the biggest decisions they'll ever make. We treat your land as if it were our own - protecting your interests at every turn and guiding you toward the best possible outcome.\n\nWe’re so looking forward to partnering with you in the coming days." },
+    'North Florida': { signer:'bill@thedirtdog.com', heading:'A Letter From Our Founder', closing:'With gratitude,',
+      body:"I started Eshenbaugh Land Company in 1992 with a simple idea: land deserves a specialist. More than three decades and several real estate cycles later, that idea has not changed — and neither has the way we treat the people who trust us with their property.\n\nNorth Florida holds some of the last great land in this state — timber, farms, ranches, and the growth corridors reaching out from Ocala, Gainesville, Jacksonville, Tallahassee and the Panhandle. As that growth arrives, landowners here are hearing from buyers who do this every day. Our North Florida team lives and works in these communities, and brings the full reach of our Tampa and Orlando offices with it: the buyer relationships, the market data, and a track record of more than $3 billion in Florida land sales.\n\nWhether your land has been in the family for generations or you bought it last year, our job is the same — understand what you want, tell you what it is really worth, and get you the best price and terms the market will bear.\n\nThey call me “The Dirt Dog” because I don't let go of a deal until it's done right. Neither will the advisor sitting across from you." }
+  },
+  offices: {
+    'Tampa':         { line1:'304 S. Willow Ave.', line2:'Tampa, FL 33606', phone:'813-287-8787' },
+    'Orlando':       { line1:'941 W. Morse Blvd., Suite 100', line2:'Winter Park, FL 32789', phone:'407-710-7374' },
+    'North Florida': { line1:'', line2:'', phone:'' }
+  }
+};
+window._pdState = window._pdState || { uid:'', loadedFor:'', loading:false, saved:{}, draft:{}, dirty:false, local:false, cfgOpen:false, cfgDraft:null, err:'' };
+function _pdEsc(s){ return String(s==null?'':s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function _pdUrlOk(u){ return /^https:\/\/[^\s"'<>]+$/i.test(String(u||'').trim()); }
+function _pdNum(v){ const n=Number(String(v==null?'':v).replace(/[$,\s]/g,'')); return (isFinite(n) && n>0) ? n : 0; }
+function _pdMoney(n){ n=_pdNum(n); return n ? '$'+Math.round(n).toLocaleString('en-US') : ''; }
+function _pdOfficeName(o){ return /orlando|winter\s*park/i.test(o||'') ? 'Orlando' : /north\s*florida|alachua|gainesville|ocala|jacksonville|panhandle/i.test(o||'') ? 'North Florida' : 'Tampa'; }   // blank office = Tampa (main office), same as the Land Listings Report
+// Settings = defaults ← eos/settings.pitchDeck (admins edit them on the tab).
+function _pdCfg(){
+  const o=(typeof APP_CONFIG!=='undefined' && APP_CONFIG.pitchDeck) || {}, D=PD_DEFAULTS, out={founded:D.founded, stats:{...D.stats, ...(o.stats||{})}, chart:{...D.chart}, letters:{}, offices:{}};
+  if(o.chart && typeof o.chart==='object'){ Object.keys(D.chart).forEach(y => { const n=_pdNum(o.chart[y]); if(n) out.chart[y]=n; }); }
+  PD_OFFICES.forEach(k => { out.letters[k]={...D.letters[k], ...((o.letters||{})[k]||{})}; out.offices[k]={...D.offices[k], ...((o.offices||{})[k]||{})}; });
+  return out;
+}
+/* ---- highlighted sales (page 9) — pure, exercised by pitchdeck.test.mjs ---- */
+// deals: every card Terra can see · H: {isWon(d), price(d), ts(d), offices(d)→Set, has(d,uid), slot(d)}
+function _pdPickSales(deals, uid, office, now, H){
+  const ok=d => d && H.isWon(d) && !d.doNotMarket && d.dealType!=='lease' && H.price(d)>0;
+  const by=(a,b) => H.price(b)-H.price(a) || H.ts(b)-H.ts(a);
+  const all=(deals||[]).filter(ok), seen=new Set(), out=[];
+  const take=(list, src) => { list.slice().sort(by).forEach(d => { if(out.length<4 && !seen.has(d.id)){ seen.add(d.id); out.push({...H.slot(d), src}); } }); };
+  take(all.filter(d => H.has(d, uid)), 'own');
+  if(out.length<4){
+    const rest=all.filter(d => !seen.has(d.id)), recent=rest.filter(d => now-H.ts(d) <= 730*864e5), near=PD_NEAR[office]||[];
+    const tier=(pool, src0) => { take(pool.filter(d => H.offices(d).has(office)), src0+'office'); near.forEach(o => take(pool.filter(d => H.offices(d).has(o)), src0+'near:'+o)); take(pool, src0+'company'); };
+    tier(recent, ''); if(out.length<4) tier(rest, 'older-');
+  }
+  return out;
+}
+// 4 printed slots = a hand-typed slot where there is one, else the next automatic sale.
+function _pdSlots(auto, manual){
+  const A=(auto||[]).slice(), out=[];
+  for(let i=0;i<4;i++){ const m=(manual||[])[i]; if(m && m.manual){ out.push({price:_pdNum(m.price), title:String(m.title||''), acres:String(m.acres||''), desc:String(m.desc||''), photo:String(m.photo||''), src:'manual', manual:true}); } else out.push(null); }
+  for(let i=0;i<4;i++){ if(!out[i]) out[i]=A.shift()||{price:0, title:'', acres:'', desc:'', photo:'', src:'empty'}; }
+  return out;
+}
+function _pdSrcLabel(src, name, office){
+  const first=String(name||'').split(' ')[0]||'Advisor', old=/^older-/.test(src), s=String(src||'').replace(/^older-/,'');
+  if(s==='manual') return '✏️ Typed by hand';
+  if(s==='own') return '🏆 '+first+'’s sale · automatic';
+  if(s==='office') return '🏢 '+office+' office sale'+(old?'':' · last 24 months');
+  if(s.startsWith('near:')) return '🏢 '+s.slice(5)+' office sale'+(old?'':' · last 24 months');
+  if(s==='company') return '🏢 Company sale'+(old?'':' · last 24 months');
+  return '— No closed sale to show — type one in';
+}
+// Team order: Tampa · Orlando · North Florida; founder / directors / managing partner first, then A–Z by last name.
+function _pdTeam(list){
+  const rank=t => /founder/i.test(t)?0:/managing|director/i.test(t)?1:2, last=n => String(n||'').trim().split(/\s+/).pop().toLowerCase();
+  return (list||[]).filter(b => b && b.name && !String(b.name).includes('@')).map(b => ({name:b.name, title:b.title||'Advisor', desig:b.designationsStr||'', office:_pdOfficeName(b.office||b.location), photo:b.headshotUrl||''}))
+    .sort((a,b) => PD_OFFICES.indexOf(a.office)-PD_OFFICES.indexOf(b.office) || rank(a.title)-rank(b.title) || last(a.name).localeCompare(last(b.name)));
+}
+function _pdTeamCols(n){ return n<=15?5 : n<=18?6 : n<=21?7 : n<=32?8 : 9; }
+function _pdParas(t){ return String(t||'').split(/\n\s*\n/).map(s => s.replace(/\s*\n\s*/g,' ').trim()).filter(Boolean); }
+/* ---- the deck (pure: model in → one HTML document out) ---- */
+function _pdDeckHtml(M){
+  const e=_pdEsc, A=f => M.assets+f, S=M.stats, adv=M.advisor;
+  const logo=`<img class="lg" src="${A('logo.png')}" alt="Eshenbaugh Land Company">`;
+  const shot=(url, name, cls) => url ? `<img class="${cls}" src="${e(url)}" alt="${e(name)}">` : `<div class="${cls} noimg">${e(String(name||'').split(/\s+/).filter(Boolean).slice(0,2).map(w => w[0]).join('').toUpperCase())}</div>`;
+  const icoPhone='<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="#ee2a24" d="M6.6 10.8c1.4 2.8 3.8 5.1 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1C10.6 21 3 13.4 3 4c0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.2.2 2.4.6 3.6.1.3 0 .7-.2 1z"/></svg>';
+  const icoMail='<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="#ee2a24" d="M2 5h20v14H2V5zm2.6 2 7.4 5.4L19.4 7H4.6zM4 8.6V17h16V8.6l-8 5.9-8-5.9z"/></svg>';
+  const P=[];   // {toc, dark, cls, html}
+  /* 1 cover */
+  P.push({toc:'', cls:'s-cover', nofoot:true, html:`<img class="bgimg" src="${A('cover.jpg')}" alt=""><div class="cv-shade"></div><img class="cv-logo" src="${A('logo.png')}" alt="Eshenbaugh Land Company">
+    <div class="cv-h">We know this land.</div><div class="cv-tag"><span>FLORIDA’S PREMIER LAND-EXCLUSIVE BROKERAGE</span><i></i><b>LANDOWNER EDITION</b></div>`});
+  /* 2 contents — filled after the pages are known */
+  P.push({toc:'', cls:'s-toc', html:''});
+  /* 3 letter */
+  const L=M.letter;
+  P.push({toc:'Letter from Leadership', cls:'s-letter', html:`${logo}<img class="wm" src="${A('cowboy.png')}" alt="">
+    <div class="lt-bar lt-bar1"></div>${shot(L.photo, L.name, 'lt-photo')}<div class="lt-bar lt-bar2"></div>
+    <div class="lt-body"><div class="kick">${e(L.heading)}</div>${L.paras.map(p => `<p>${e(p)}</p>`).join('')}<p>${e(L.closing)}</p><div class="lt-sig">${e(L.name)}</div></div>`});
+  /* 4 the problem */
+  const slider=(lbl, a, b, c) => `<div class="sl"><div class="sl-l">${lbl}</div><div class="sl-t"><i></i><b></b></div><div class="sl-c"><div><em>${a[0]}</em><span>${a[1]}</span></div><div class="mid"><em>${b[0]}</em><span>${b[1]}</span></div><div><em>${c[0]}</em><span>${c[1]}</span></div></div></div>`;
+  P.push({toc:'The Problem: Land Is an Information Game', cls:'s-prob', html:`${logo}<div class="pb-left"><div class="t1">THE PROBLEM:</div><div class="t2">LAND IS AN<br>INFORMATION<br>GAME</div>
+      <p>Buyers - developers, builders, investors - do this every day. They know the comps, the timelines, and <b>what your land could be worth.</b></p>
+      <p>Most landowners don't — and the terms at the table can reflect it, whether too little money or too long of a contract. Not knowing the right information can leave a landowner vulnerable and, years later, regretful.</p></div>
+    <div class="pb-right"><div class="pb-h">WHERE YOUR LAND SELLS DEPENDS<b>ON WHAT BOTH SIDES KNOW</b></div>
+      ${slider('PRICE',['$5M','UNINFORMED<br>SELLER’S PRICE'],['$8-9M','INFORMED VALUE'],['$12M','UNREALISTIC<br>EXPECTATIONS'])}
+      ${slider('TIMING',['3-4 yrs','BUYER FAVORABLE<br>TIMELINE'],['12-24 mo','REALISTIC CLOSE'],['90 days','UNREALISTIC SALE<br>TIMELINE'])}
+      <div class="pb-call"><div><span>WHEN YOU KNOW<br>TOO LITTLE</span><b>You leave the upside to the buyer.</b><p>A low offer, a long closing timeline - and the upside transfers to the buyer, not you.</p></div>
+        <div><span>WHEN EXPECTATIONS<br>DON’T MATCH REALITY</span><b>The deal never closes.</b><p>Without grounded comps or realistic timing, good offers get passed over. Years go by.</p></div></div></div>`});
+  /* 5 the difference */
+  P.push({toc:'', dark:true, cls:'s-quote', html:`<img class="bgimg" src="${A('aerial.jpg')}" alt=""><div class="q-shade"></div><div class="q-pill">THE ESHENBAUGH DIFFERENCE</div>
+    <div class="q-i">Eshenbaugh evens the field</div><div class="q-b">WHAT BUYERS <u>KNOW</u>,<br>YOU SHOULD TOO.</div>`});
+  /* 6 numbers */
+  const yrs=Object.keys(M.chart).sort(), top=Math.max(1000, Math.ceil(Math.max.apply(null, yrs.map(y => M.chart[y]))/1000)*1000);
+  const ticks=[]; for(let v=0; v<=top; v+=(top>4000?2000:1000)) ticks.push(v); if(top<=4000) ticks.splice(1,0,500);
+  const tl=v => v>=1000 ? (v/1000)+'B' : v ? v+'M' : '0';
+  P.push({toc:'By the Numbers: Our Track Record', cls:'s-num', html:`${logo}<div class="hd"><div class="t1">BY THE NUMBERS:</div><div class="t2">OUR TRACK RECORD</div></div>
+    <div class="nm-tiles"><div><em>${e(M.years)}+</em><span>YEARS OF EXCLUSIVE<br>LAND BROKERAGE</span></div><div><em${String(S.acres).length>6?' class="lng"':''}>${e(S.acres)}</em><span>TOTAL ACRES<br>SOLD</span></div><div><em>${e(S.total)}</em><span>IN LAND TRANSACTIONS<br>SINCE ${M.founded}</span></div><div><em>${e(S.recent)}</em><span>CLOSED<br>SINCE 2020</span></div></div>
+    <div class="nm-chart"><div class="nm-ct"><i></i><span>TRANSACTION VALUE<b>SINCE ${e(yrs[0])}</b></span><i></i></div>
+      <div class="nm-plot">${ticks.map(v => `<div class="nm-grid" style="bottom:${(v/top*100).toFixed(2)}%"><span>${tl(v)}</span></div>`).join('')}
+        <div class="nm-bars">${yrs.map((y,i) => `<div><i style="height:${Math.max(1, M.chart[y]/top*100).toFixed(2)}%;background:linear-gradient(180deg,${['#5c0507','#7c0a0d','#9d1013','#bf161a','#d31a1e','#e31f24','#ee2a24'][Math.min(6, Math.round(i*6/Math.max(1,yrs.length-1)))]},${['#4a0405','#6b080b','#8c0d10','#a91216','#c0171b','#d51b20','#e31f24'][Math.min(6, Math.round(i*6/Math.max(1,yrs.length-1)))]})"></i><span${i===yrs.length-1?' class="now"':''}>${e(y)}</span></div>`).join('')}</div></div></div>
+    <div class="nm-list"><div><em>${e(S.deals)}</em><span>LAND TRANSACTIONS -<br><b>SINCE INCEPTION</b></span></div><div><em>${e(S.pace)}</em><span>TRANSACTION CLOSED<br><b>PER WEEK</b> SINCE 2003</span></div><div><em>${e(S.avg)}</em><span>AVERAGE<br><b>TRANSACTION SIZE</b><br>SINCE ${M.founded}</span></div></div>`});
+  /* 7 recognition */
+  const aw=[['15','Land Deal of the<br>Year Awards','Florida Gulfcoast<br>Commercial Association<br>of Realtors'],['19','#1 Top Producer<br>Land Broker','Florida Gulfcoast<br>Commercial Association<br>of Realtors'],['15','Overall Top<br>Producer &amp;<br>Top Residential<br>Land Broker','REALTORS® Land Institute<br>National APEX Awards'],
+    ['4','National<br>Commercial Land<br>Broker of the Year','REALTORS® Land Institute<br>APEX Awards'],['7','Top 20 Producer<br>Nationally','REALTORS® Land Institute<br>APEX Awards'],['10','America’s Best<br>Brokerages','The Land Report —<br>National Land Industry<br>Publication']];
+  P.push({toc:'Recognition', dark:true, cls:'s-rec', html:`<div class="rc-left"><div class="kick">RECOGNITION</div><div class="rc-h">RESULTS<br>THAT SPEAK</div><p>RECOGNIZED BY SOME OF THE MOST PRESTIGIOUS REAL ESTATE ASSOCIATIONS IN FLORIDA AND THE USA OVER THE LAST 20 YEARS.</p></div>
+    <div class="rc-grid">${aw.map(a => `<div><em>${a[0]}<small>x</small></em><i></i><b>${a[1]}</b><span>${a[2]}</span></div>`).join('')}</div>`});
+  /* 8 values */
+  const vals=[['ethics','ETHICS','We approach every transaction with honesty, transparency, respect, and a commitment to doing what is right.'],['education','EDUCATION','Our investment in education and industry knowledge allows us to provide informed guidance and better serve every client.'],
+    ['experience','EXPERIENCE','With over 30 years of experience and billions in transactions, our team has seen a lot and brings a wealth of knowledge to the table.'],['engaged','ENGAGED','Our commitment to industry leadership and community involvement keeps us connected and informed for the betterment of our clients.'],
+    ['enthusiasm','ENTHUSIASM','We love what we do and bring genuine energy, dedication, passion, and enthusiasm to every deal, regardless of size.']];
+  P.push({toc:'Our Values', cls:'s-val', html:`${logo}<img class="wm wm-c" src="${A('cowboy.png')}" alt=""><div class="hd c"><div class="t1">ESHENBAUGH’S</div><div class="t2">CORE VALUES</div></div>
+    <div class="vl-rule"><i></i><span>THE FIVE E’S - HOW WE OPERATE</span><i></i></div>
+    <div class="vl-cards">${vals.map(v => `<div><img src="${A('v-'+v[0]+'.png')}" alt=""><b>${v[1]}</b><i></i><p>${v[2]}</p></div>`).join('')}</div>`});
+  /* 9 highlighted transactions */
+  const sale=s => `<div class="tx">${s.photo ? `<img class="tx-ph" src="${e(s.photo)}" alt="">` : `<div class="tx-ph tx-sold"><span>SOLD</span></div>`}
+      <div class="tx-b"><em>${e(_pdMoney(s.price)||'Sold')}</em><b>${e(s.title)}</b>${s.acres ? `<span class="tx-ac">${e(s.acres)} ACRES</span>` : ''}<p>${e(s.desc)}</p></div></div>`;
+  const shown=M.sales.filter(s => s && (s.title || s.price));
+  P.push({toc:'Recent Transactions', cls:'s-tx', html:`${logo}<div class="hd"><div class="t1">RECENT HIGHLIGHTED</div><div class="t2">TRANSACTIONS BY OUR BROKERS</div></div>
+    <div class="tx-grid">${shown.map(sale).join('')}</div>
+    <div class="tx-qr"><a href="${PD_REPORT_URL}">${PD_QR_SVG}</a><div><span>FOR THE LATEST MARKET INTELLIGENCE AND TRANSACTIONS:</span><p><b>Read The Eshenbaugh Report:</b> ${PD_REPORT_SHOWN}</p></div></div>`});
+  /* 10 marketing */
+  const mk=[['database','Over 10K Person<br>Database','Direct outreach to qualified<br>buyers, builders, developers','left:766px;top:78px;width:185px'],['platforms','Premium platforms','CoStar, LoopNet, Crexi<br>(six figures annually) —<br>professional-grade exposure','left:978px;top:158px;width:185px'],
+    ['tailored','Tailored Strategy','Custom plan for<br>every property','left:576px;top:158px;width:163px'],['report','The Eshenbaugh<br>Report','Quarterly market<br>intelligence distributed to<br>the full network','left:515px;top:314px;width:184px'],
+    ['creative','Custom creative','Aerial photography, drone<br>video, professional packages<br>specific to your land','left:1008px;top:314px;width:184px'],['roundup','The Builder<br>Roundup','Semi-annual privately hosted<br>event bringing Central FL’s largest<br>builders and developers together','left:652px;top:488px;width:207px'],
+    ['campaigns','Targeted<br>campaigns','Email, digital ads, and direct<br>outreach to buyers actively<br>acquiring in your corridor','left:893px;top:488px;width:183px']];
+  P.push({toc:'How We Market Your Land', dark:true, cls:'s-mk', html:`<img class="bgimg" src="${A('aerial.jpg')}" alt=""><div class="mk-shade"></div>
+    <div class="mk-left"><div class="mk-k">WHAT WORKING<br>WITH ELC LOOKS LIKE</div><i></i><div class="t1">HOW WE</div><div class="t2">MARKET<br>YOUR <u>LAND</u></div><p>Your land gets more than a listing — it gets a full-scale, multi-channel campaign built around it.</p></div>
+    <svg class="mk-lines" viewBox="0 0 1280 720" aria-hidden="true"><g stroke="#bdbdbd" stroke-width="1">${[[859,217],[740,252],[978,252],[699,385],[1008,385],[757,488],[957,488]].map(p => `<line x1="859" y1="350" x2="${p[0]}" y2="${p[1]}"/>`).join('')}</g></svg>
+    ${mk.map(m => `<div class="mk-c" style="${m[3]}"><img src="${A('m-'+m[0]+'.png')}" alt=""><b>${m[1]}</b><span>${m[2]}</span></div>`).join('')}
+    <div class="mk-hub"><span>YOUR</span><b>LAND</b></div>`});
+  /* 11 where we work */
+  const reg=n => PD_REGION.tampa.includes(n)?'t' : PD_REGION.orlando.includes(n)?'o' : PD_REGION.shared.includes(n)?'s' : PD_REGION.none.includes(n)?'x' : 'n';
+  const C=PD_MAP.cities, dot=(k, cls, dx, dy, anchor) => `<circle class="${cls}" cx="${C[k][0]}" cy="${C[k][1]}" r="${cls==='hq'?5:cls==='sh'?3.6:1.8}"/><text class="${cls}" x="${C[k][0]+dx}" y="${C[k][1]+dy}" text-anchor="${anchor||'start'}">${cls==='hq'||cls==='sh'?k.toUpperCase():k}</text>`;
+  const O=M.offices;
+  P.push({toc:'Where We Work', dark:true, cls:'s-map', html:`<div class="mp-left"><div class="kick">WHERE WE WORK</div><div class="mp-h">LOCAL EXPERTISE.<b>STATEWIDE <u>REACH.</u></b></div>
+      <p>Tampa, Orlando and North Florida, working as one team to cover Florida from the Panhandle to Fort Myers, coast to coast.</p>
+      <div class="mp-off"><div><b>TAMPA</b><i></i><span>Gulf Coast</span></div><div><b>ORLANDO</b><i></i><span>Central Florida</span></div><div><b>NORTH FLORIDA</b><i></i><span>Ocala north &amp; the Panhandle</span></div></div>
+      <div class="mp-sh">SHARED MARKETS</div><div class="mp-shl"><span><i></i>LAKELAND</span><span><i></i>OCALA</span></div></div>
+    <svg class="mp-svg" viewBox="0 0 ${PD_MAP.w} ${PD_MAP.h}" role="img" aria-label="Florida map of Eshenbaugh Land Company office territories">
+      <defs><pattern id="pdHatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#e31f24"/><rect width="2.6" height="6" fill="#7c0a0d"/></pattern>
+        <linearGradient id="pdT" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7a0c0f"/><stop offset="1" stop-color="#93100f"/></linearGradient></defs>
+      ${Object.keys(PD_MAP.counties).map(n => `<path class="c-${reg(n)}" d="${PD_MAP.counties[n]}"/>`).join('')}
+      ${dot('Pensacola','ct',4,-4)}${dot('Tallahassee','ct',0,-6,'middle')}${dot('Jacksonville','ct',6,3)}${dot('Gainesville','ct',-5,-4,'end')}${dot('Vero Beach','ct',-5,3,'end')}${dot('Fort Myers','ct',-5,4,'end')}
+      ${dot('Ocala','sh',7,4)}${dot('Lakeland','sh',7,4)}${dot('Orlando','hq',9,5)}${dot('Tampa','hq',-9,5,'end')}
+      <text class="rg" x="158" y="37" text-anchor="middle">NORTH FLORIDA</text></svg>
+    <div class="mp-leg"><div><i class="c-t"></i><b>TAMPA</b><span>Gulf Coast — Citrus County to Port Charlotte / Fort Myers</span></div><div><i class="c-o"></i><b>ORLANDO</b><span>Central Florida, Space Coast &amp; Vero Beach</span></div>
+      <div><i class="c-n"></i><b>NORTH FLORIDA</b><span>Ocala north, Jacksonville &amp; all of the Panhandle</span></div><div><i class="c-s"></i><b>SHARED TERRITORY</b><span>Lakeland corridor (Tampa + Orlando) · Ocala area (all three)</span></div></div>`});
+  /* 12 process */
+  const stepUp=(x, ic, h, li) => `<div class="pr-s up" style="left:${x}px"><img src="${A('t-'+ic+'.png')}" alt=""><b>${h}</b><ul>${li.map(t => `<li>${t}</li>`).join('')}</ul><i></i></div>`;
+  const stepDn=(x, ic, h, li) => `<div class="pr-s dn" style="left:${x}px"><i></i><img src="${A('t-'+ic+'.png')}" alt=""><b>${h}</b><ul>${li.map(t => `<li>${t}</li>`).join('')}</ul></div>`;
+  P.push({toc:'The ELC Process Timeline', cls:'s-pr', html:`${logo}<div class="hd c"><div class="kick">WHAT WORKING WITH ELC LOOKS LIKE</div><div class="t2">THE ELC PROCESS TIMELINE</div></div>
+    <div class="pr-line"></div>${[170,351,540,730].map((x,i) => `<div class="pr-n${i?'':' on'}" style="left:${x}px">${i+1}</div>`).join('')}
+    ${stepDn(170,'meeting','INITIAL MEETING',['About You &amp; Your Goals','Our Tools &amp; Process','Share Market Trends','Proposal'])}${stepUp(351,'proposal','PROPOSAL',['Broker Opinion of Value','Sales Comps','Discuss Marketing Findings'])}
+    ${stepDn(540,'listing','SIGNED LISTING<br>AGREEMENT',['Establish Pricing Guidance','Set Time Frame','Success Fee'])}${stepUp(730,'marketing','MARKETING PLAN',['Tailored Strategy','Network Outreach','Targeted Campaigns'])}
+    <svg class="pr-arr" viewBox="0 0 1280 720" aria-hidden="true"><defs><marker id="pdA1" markerWidth="5" markerHeight="5" refX="2.2" refY="2.5" orient="auto"><path d="M0,0L5,2.5L0,5z" fill="#d01c20"/></marker><marker id="pdA2" markerWidth="5" markerHeight="5" refX="2.2" refY="2.5" orient="auto"><path d="M0,0L5,2.5L0,5z" fill="#7c0a0d"/></marker><marker id="pdA3" markerWidth="7" markerHeight="7" refX="3" refY="3.5" orient="auto"><path d="M0,0L7,3.5L0,7z" fill="#b01519"/></marker></defs>
+      <path d="M930,314 Q950,290 968,280" fill="none" stroke="#d01c20" stroke-width="6" marker-end="url(#pdA1)"/><path d="M1085,280 Q1110,292 1122,312" fill="none" stroke="#7c0a0d" stroke-width="6" marker-end="url(#pdA2)"/>
+      <path d="M1128,434 Q1114,462 1090,474" fill="none" stroke="#7c0a0d" stroke-width="6" marker-end="url(#pdA2)"/><path d="M1084,402 Q1026,420 972,402" fill="none" stroke="#b01519" stroke-width="1.6" marker-end="url(#pdA3)"/></svg>
+    <div class="pr-drop">DROPPED CONTRACT</div><div class="pr-five">5</div><div class="pr-sale">THE<br>SALE</div>
+    <div class="pr-c" style="left:918px;top:373px">CALL FOR<br>OFFERS</div><div class="pr-c" style="left:1027px;top:265px">CONTRACT<br>EXECUTED</div><div class="pr-c" style="left:1135px;top:373px">TESTING +<br>APPROVALS</div><div class="pr-c" style="left:1027px;top:481px">CLOSING</div>
+    <div class="pr-note">TYPICAL LAND CONTRACT TIMELINES<br>ARE 12-24 MONTHS DEPENDING ON<br>LAND USE AND ZONING.</div>`});
+  /* 13 team */
+  const T=M.team, cols=_pdTeamCols(T.length), rows=Math.max(1, Math.ceil(T.length/cols)), cellH=Math.floor(538/rows), phH=Math.max(54, Math.min(108, cellH-70)), phW=Math.round(phH*1.18), colW=Math.min(200, Math.floor(1130/cols));
+  P.push({toc:'Meet the Team', cls:'s-team', html:`${logo}<img class="wm wm-c" src="${A('cowboy.png')}" alt=""><div class="hd c"><div class="t1">MEET</div><div class="t2">THE TEAM</div></div>
+    <div class="tm-grid" style="grid-template-columns:repeat(${cols},${colW}px);grid-auto-rows:${cellH}px">${T.map(p => `<div>${shot(p.photo, p.name, 'tm-ph').replace('class="tm-ph', `style="width:${phW}px;height:${phH}px" class="tm-ph`)}<b${cols>6?' class="sm"':''}>${e(p.name)}</b><span>${e(p.title)}</span>${p.desig ? `<em>${e(p.desig)}</em>` : ''}<i>${e(p.office)}</i></div>`).join('')}</div>`});
+  /* 14 fiduciary */
+  P.push({toc:'Our Fiduciary Commitment', dark:true, cls:'s-quote s-fid', html:`<div class="q-pill">OUR FIDUCIARY COMMITMENT</div><div class="q-i">We don’t make money</div><div class="q-b">UNLESS <u>YOU</u> MAKE MONEY.</div><div class="q-rule"></div>
+    <p class="q-p">WE DON’T BUY LAND — WE NEVER HAVE. THAT MEANS NO COMPETING INTERESTS, NO HIDDEN AGENDA. OUR ONLY GOAL IS YOUR BEST OUTCOME. WHEN YOU WIN, WE WIN.</p>`});
+  /* 15 close */
+  const who=p => `<div class="cl-who"><b>${e(p.name)}</b>${p.title ? `<em>${e(p.title)}</em>` : ''}<span>${e(p.phone)}</span><span>${e(p.email)}</span></div>`;
+  P.push({toc:'Let’s Walk Your Land', cls:'s-close', html:`<img class="cl-logo" src="${A('logo.png')}" alt="Eshenbaugh Land Company"><div class="cl-t1">LET’S WALK</div><div class="cl-t2">YOUR LAND</div>
+    <p class="cl-p">A confidential conversation about your land, your goals, and your options. No pressure. No obligation.</p>
+    <img class="cl-i1" src="${A('close-1.jpg')}" alt=""><img class="cl-i2" src="${A('close-2.jpg')}" alt=""><img class="cl-i3" src="${A('close-3.jpg')}" alt="">
+    <div class="cl-band"><div class="cl-row">${who(adv)}${M.leader ? who(M.leader) : ''}<div class="cl-qr"><a href="${PD_REPORT_URL}">${PD_QR_SVG}</a><div><b>READ THE<br>ESHENBAUGH<br>REPORT</b><span>${PD_REPORT_SHOWN}</span></div></div></div>
+      <div class="cl-off">${PD_OFFICES.map(k => { const o=O[k]||{}; const has=o.line1||o.line2; return `<div><b>${k.toUpperCase()} OFFICE</b><span>${has ? e([o.line1,o.line2].filter(Boolean).join(', ')) : (k==='North Florida'?'Serving Ocala north &amp; the Panhandle':'')}</span>${o.phone ? `<span>${e(o.phone)}</span>` : ''}</div>`; }).join('')}</div></div>`});
+  /* contents */
+  const toc=P.map((p,i) => p.toc ? `<div><span>${e(p.toc)}</span><b>${i+1}</b></div>` : '').join('');
+  P[1].html=`${logo}<div class="hd"><div class="t1">TABLE OF</div><div class="t2">CONTENTS</div></div><div class="tc-list">${toc}</div><div class="tc-panel"></div>
+    <div class="tc-card">${shot(adv.photo, adv.name, 'tc-ph')}<b>${e(adv.name)}</b><em>${e([adv.title, adv.desig].filter(Boolean).join(' · '))}</em>${adv.phone ? `<span>${icoPhone}${e(adv.phone)}</span>` : ''}${adv.email ? `<span>${icoMail}${e(adv.email)}</span>` : ''}</div>`;
+  const body=P.map((p,i) => `<section class="slide ${p.cls}${p.dark?' dark':''}" data-n="${i+1}">${p.html}${p.nofoot ? '' : `<div class="ft">ESHENBAUGH LAND COMPANY - WWW.THEDIRTDOG.COM</div><div class="pg">PAGE ${i+1}</div>`}</section>`).join('\n');
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${e('Eshenbaugh Land Company — Landowner Pitch Deck — '+adv.name)}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Lato:ital,wght@0,300;0,400;0,700;0,900;1,400&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&family=Mrs+Saint+Delafield&display=swap" rel="stylesheet">
+<style>${_PD_CSS.replace('${PAPER}', A('paper.jpg'))}</style></head><body>
+<div class="bar" id="bar"><b>🎤 Pitch Deck</b><span>${e(adv.name)} · ${P.length} pages · built ${e(M.built)}</span><span class="grow"></span>
+  <label><input type="checkbox" id="bEdit"> ✏️ Edit text</label><button type="button" id="bPresent">▶ Present</button><button type="button" id="bPrint" class="go">🖨 Save as PDF</button></div>
+<div class="hint" id="hint">Save as PDF: choose <b>Save as PDF</b> as the printer. The page size (16:9), margins and backgrounds are already set. ✏️ Edit text lets you click any wording to change it for this copy only.</div>
+<div class="deck" id="deck">${body}</div>
+<script>(${_pdDeckClient.toString()})();<\/script></body></html>`;
+}
+// Runs INSIDE the deck window (its source is written into it).
+function _pdDeckClient(){
+  var deck=document.getElementById('deck'), slides=[].slice.call(document.querySelectorAll('.slide')), cur=0;
+  function fit(){ if(document.body.classList.contains('present')){ var z=Math.min(window.innerWidth/1280, window.innerHeight/720); deck.style.zoom=z; }
+    else { deck.style.zoom=Math.min(1.25, Math.max(.3, (window.innerWidth-48)/1280)); } }
+  function show(i){ cur=Math.max(0, Math.min(slides.length-1, i)); slides.forEach(function(s,k){ s.classList.toggle('on', k===cur); }); }
+  function present(on){ document.body.classList.toggle('present', on); if(on){ show(cur); try{ document.documentElement.requestFullscreen && document.documentElement.requestFullscreen(); }catch(e){} } else { try{ document.fullscreenElement && document.exitFullscreen(); }catch(e){} } fit(); }
+  document.getElementById('bPresent').addEventListener('click', function(){ present(true); });
+  document.getElementById('bPrint').addEventListener('click', function(){ window.print(); });
+  document.getElementById('bEdit').addEventListener('change', function(ev){ var on=ev.target.checked; slides.forEach(function(s){ s.contentEditable=on?'true':'false'; s.spellcheck=on; }); document.body.classList.toggle('editing', on); });
+  document.addEventListener('keydown', function(ev){ if(!document.body.classList.contains('present')) return;
+    if(ev.key==='ArrowRight'||ev.key==='PageDown'||ev.key===' '){ ev.preventDefault(); show(cur+1); } else if(ev.key==='ArrowLeft'||ev.key==='PageUp'){ ev.preventDefault(); show(cur-1); } else if(ev.key==='Escape'){ present(false); } });
+  deck.addEventListener('click', function(ev){ if(document.body.classList.contains('present') && !document.body.classList.contains('editing')) show(cur + (ev.clientX < window.innerWidth*.25 ? -1 : 1)); });
+  document.addEventListener('fullscreenchange', function(){ if(!document.fullscreenElement && document.body.classList.contains('present')) present(false); });
+  [].slice.call(document.images).forEach(function(im){ im.addEventListener('error', function(){ if(im.classList.contains('tm-ph')||im.classList.contains('tc-ph')||im.classList.contains('lt-photo')||im.classList.contains('tx-ph')){ im.style.visibility='hidden'; } }); });
+  window.addEventListener('resize', fit); window.addEventListener('beforeprint', function(){ deck.style.zoom=1; }); window.addEventListener('afterprint', fit); fit();
+}
+const _PD_CSS = `
+*{box-sizing:border-box} html,body{margin:0;padding:0} body{background:#55585c;font-family:Lato,'Helvetica Neue',Arial,sans-serif;color:#231f20;-webkit-font-smoothing:antialiased}
+.bar{position:sticky;top:0;z-index:50;display:flex;align-items:center;gap:14px;background:#1d1f22;color:#fff;padding:10px 18px;font-size:14px}
+.bar span{color:#c9cdd3;font-size:13px}.bar .grow{flex:1}.bar label{cursor:pointer;font-size:13px;display:flex;align-items:center;gap:6px;min-height:36px}
+.bar button{font:inherit;font-weight:700;border-radius:8px;border:1px solid #6b7280;background:#2b2e33;color:#fff;padding:8px 14px;min-height:36px;cursor:pointer}.bar button.go{background:#0d9488;border-color:#0d9488}
+.bar button:focus-visible,.bar input:focus-visible{outline:3px solid #5eead4;outline-offset:2px}
+.hint{background:#2b2e33;color:#e5e7eb;font-size:12.5px;padding:7px 18px;line-height:1.5}
+.deck{padding:18px 24px 40px;transform-origin:0 0}
+.slide{position:relative;width:1280px;height:720px;overflow:hidden;margin:0 0 18px;background:#f8f7f5 url(${'${PAPER}'}) center/cover;box-shadow:0 6px 24px rgba(0,0,0,.35);-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.slide::before{content:'';position:absolute;inset:0;background:linear-gradient(rgba(248,247,245,.9),rgba(248,247,245,.9));pointer-events:none}
+.slide>*{position:absolute}.slide.dark{background:#222;color:#fff}.slide.dark::before{display:none}
+body.editing .slide{outline:3px dashed #0d9488;outline-offset:2px;cursor:text}
+.lg{right:42px;top:30px;width:98px}.ft{left:50px;bottom:40px;font-size:10.5px;letter-spacing:.14em;color:#9a9895}.dark .ft{color:#7d7d7d}
+.pg{right:51px;bottom:33px;width:96px;height:27px;border-radius:14px;background:#e4e2de;font-size:10.5px;font-weight:900;letter-spacing:.3em;display:flex;align-items:center;justify-content:center;padding-left:4px}.dark .pg{background:#383838;color:#fff}
+.bgimg{inset:0;width:100%;height:100%;object-fit:cover}.kick{color:#ee2a24;font-weight:900;letter-spacing:.24em;font-size:21px;text-transform:uppercase}
+.hd{left:70px;top:46px}.hd.c{left:0;right:0;text-align:center}.hd .t1{font-weight:300;font-size:30px;letter-spacing:.01em;line-height:1.1}.hd .t2{font-weight:900;font-size:48px;line-height:1.08;letter-spacing:-.005em}
+.wm{right:-70px;bottom:-190px;width:372px;opacity:.045}.wm-c{left:50%;right:auto;top:-50px;bottom:auto;width:380px;margin-left:-190px;opacity:.035}
+.noimg{display:flex;align-items:center;justify-content:center;background:#56c5cc;color:#fff;font-weight:900;font-size:26px;letter-spacing:.04em}
+/* 1 */
+.s-cover::before{display:none}.cv-shade{inset:0;background:linear-gradient(180deg,rgba(0,0,0,0) 38%,rgba(10,22,8,.5) 62%,rgba(8,14,6,.82) 100%)}.cv-logo{right:84px;top:44px;width:266px}
+.cv-h{left:92px;top:428px;font-family:'Libre Baskerville',Georgia,serif;font-size:118px;letter-spacing:-.035em;color:#fff;line-height:1;white-space:nowrap}
+.cv-tag{left:96px;top:592px;display:flex;align-items:center;gap:22px;color:#fff;font-weight:700;font-size:16.5px;letter-spacing:.3em;white-space:nowrap}.cv-tag i{width:9px;height:9px;border-radius:50%;background:#fff}
+.cv-tag b{background:#ee2a24;border-radius:20px;padding:9px 18px 9px 22px;font-size:15.5px;letter-spacing:.2em}
+/* 2 */
+.tc-list{left:133px;top:186px;width:496px}.tc-list div{display:flex;justify-content:space-between;align-items:center;height:33.8px;border-bottom:1.2px solid #8a8885;font-size:15.5px}.tc-list b{font-weight:900}
+.tc-panel{left:1025px;right:0;top:0;bottom:0;background:linear-gradient(180deg,#e4e2de,#dcdad6)}.s-toc .lg{z-index:2}
+.tc-card{left:848px;top:102px;width:330px;height:498px;background:#fbfaf9;box-shadow:0 10px 30px rgba(0,0,0,.08);padding:25px 28px;display:flex;flex-direction:column}
+.tc-ph{width:274px;height:304px;object-fit:cover;object-position:50% 18%;flex:none}.tc-card b{color:#ee2a24;font-weight:900;letter-spacing:.2em;font-size:20px;text-transform:uppercase;margin-top:18px;line-height:1.15}
+.tc-card em{font-style:normal;font-size:16.5px;margin:7px 0 13px}.tc-card span{display:flex;align-items:center;gap:9px;font-size:14px;line-height:1.95}
+/* 3 */
+.lt-bar{left:106px;width:298px;height:11px;background:linear-gradient(90deg,#dedcd8,#ebe9e6)}.lt-bar1{top:72px}.lt-bar2{top:598px}
+.lt-photo{left:106px;top:98px;width:298px;height:485px;object-fit:cover;object-position:50% 20%}.lt-photo.noimg{font-size:70px}
+.lt-body{left:479px;top:90px;width:612px}.lt-body .kick{font-size:23px;margin-bottom:22px;white-space:nowrap}.lt-body p{font-size:15.6px;line-height:23.4px;margin:0 0 12.5px}
+.lt-sig{font-family:'Mrs Saint Delafield',cursive;font-size:54px;line-height:1;margin-top:4px;white-space:nowrap}
+/* 4 */
+.pb-left{left:0;top:0;bottom:0;width:478px;background:linear-gradient(160deg,#f2f1ee,#e6e4e0)}.pb-left>*{position:absolute;left:70px}.pb-left .t1{top:112px;font-weight:300;font-size:30px}.pb-left .t2{top:150px;font-weight:900;font-size:52px;line-height:50px;letter-spacing:-.01em}
+.pb-left p{left:74px;width:345px;font-size:16.4px;line-height:26.6px;margin:0}.pb-left p:nth-of-type(1){top:352px}.pb-left p:nth-of-type(2){top:448px}
+.pb-right{left:478px;right:0;top:0;bottom:0}.pb-right>*{position:absolute}.pb-h{left:74px;right:90px;top:80px;text-align:center;font-size:20.5px;letter-spacing:.17em}.pb-h b{display:block;font-weight:900;font-size:24.5px;letter-spacing:.16em;margin-top:4px}
+.sl{left:74px;width:637px;height:140px}.sl:nth-of-type(2){top:172px}.sl:nth-of-type(3){top:333px}.sl-l{font-weight:900;letter-spacing:.2em;font-size:15px}
+.sl-t{position:relative;height:21px;border-radius:11px;background:linear-gradient(90deg,#efeeeb,#dedcd8);margin-top:8px}.sl-t i{position:absolute;left:194px;width:249px;top:0;bottom:0;border-radius:11px;background:linear-gradient(90deg,#8d0c0f,#d71b20 55%,#c4171b)}
+.sl-t b{position:absolute;left:300px;top:-8px;width:37px;height:37px;border-radius:50%;background:#ee2a24;box-shadow:0 0 0 6px rgba(238,42,36,.18)}
+.sl-c{display:flex;justify-content:space-between;margin-top:14px;text-align:center}.sl-c div{width:200px}.sl-c em{display:block;font-style:normal;font-family:'Libre Baskerville',Georgia,serif;font-weight:700;font-size:29px;color:#8b8986}
+.sl-c span{display:block;font-size:11px;letter-spacing:.14em;color:#8b8986;line-height:1.15;margin-top:3px}.sl-c .mid em{color:#ee2a24;font-size:33px;margin-top:-2px}.sl-c .mid span{color:#ee2a24;font-size:13.5px;margin-top:6px}
+.pb-call{left:74px;top:500px;width:650px;display:flex;gap:56px}.pb-call div{flex:1;border-left:4px solid #dddbd7;padding:8px 0 4px 20px}.pb-call span{display:block;font-size:12px;letter-spacing:.2em;line-height:1.25}.pb-call b{display:block;font-weight:900;font-size:20px;margin:17px 0 10px;white-space:nowrap}.pb-call p{margin:0;font-size:12.4px;line-height:20.6px}
+/* 5 + 14 */
+.q-shade{inset:0;background:rgba(18,20,20,.83)}.s-fid{background:#181818!important}
+.q-pill{left:50%;top:131px;transform:translateX(-50%);border:1.3px solid #fff;border-radius:20px;padding:10px 23px;font-weight:700;font-size:14.5px;letter-spacing:.24em;white-space:nowrap}
+.q-i{left:0;right:0;top:236px;text-align:center;font-family:'Libre Baskerville',Georgia,serif;font-style:italic;font-size:64px;color:#f1f1f1;white-space:nowrap}
+.q-b{left:0;right:0;top:330px;text-align:center;font-weight:700;font-size:64px;letter-spacing:.065em;line-height:92px;white-space:nowrap}.q-b u{color:#ee2a24;text-decoration:none;border-bottom:5px solid #c4171b;padding-bottom:0}
+.s-fid .q-i{top:232px}.s-fid .q-b{top:304px;font-size:60px}.q-rule{left:340px;right:340px;top:420px;height:1px;background:linear-gradient(90deg,transparent,#aaa,transparent)}
+.q-p{left:262px;right:262px;top:464px;margin:0;text-align:center;font-size:18.4px;letter-spacing:.11em;line-height:30px;color:#f1f1f1}
+/* 6 */
+.nm-tiles{left:112px;top:160px;width:1079px;display:flex;gap:13px}.nm-tiles div{flex:1;height:150px;background:linear-gradient(180deg,#f1f0ed,#eceae7);border:1px solid #e0deda;border-radius:5px;text-align:center}
+.nm-tiles em{display:block;font-style:normal;font-family:'Libre Baskerville',Georgia,serif;font-weight:700;color:#ee2a24;font-size:56px;letter-spacing:-.04em;line-height:1;margin-top:26px;text-shadow:0 5px 8px rgba(0,0,0,.14)}
+.nm-tiles em.lng{font-size:47px;margin-top:31px;padding-bottom:4px}.nm-tiles span{display:block;font-size:14.2px;letter-spacing:.13em;line-height:19px;margin-top:14px}
+.nm-chart{left:112px;top:323px;width:660px;height:302px;background:linear-gradient(180deg,#f1f0ed,#eceae7);border:1px solid #e0deda;border-radius:5px}.nm-chart>*{position:absolute}
+.nm-ct{left:34px;right:34px;top:18px;display:flex;align-items:center;gap:26px;text-align:center}.nm-ct i{flex:1;height:1.2px;background:#555}.nm-ct span{font-size:16px;letter-spacing:.24em;line-height:19px}.nm-ct b{display:block;color:#b01519;font-weight:900}
+.nm-plot{left:62px;right:42px;top:80px;height:168px}.nm-grid{position:absolute;left:0;right:0;height:1px;background:#e2e0dc}.nm-grid span{position:absolute;left:-46px;width:40px;top:-8px;text-align:right;font-size:12.5px;color:#8b8986}.nm-grid:first-child{background:#231f20}
+.nm-bars{position:absolute;left:10px;right:8px;top:0;bottom:0;display:flex;justify-content:space-between;align-items:flex-end}.nm-bars div{width:52px;height:100%;display:flex;align-items:flex-end;position:relative}.nm-bars i{display:block;width:100%;border-radius:5px 5px 0 0}
+.nm-bars span{position:absolute;left:-10px;right:-10px;bottom:-31px;text-align:center;font-size:16.5px;color:#8b8986}.nm-bars span.now{color:#231f20;font-weight:900}
+.nm-list{left:812px;top:340px;width:379px;border-top:11px solid #e6e4e0;border-bottom:11px solid #e6e4e0;padding:10px 0;height:263px;display:flex;flex-direction:column}
+.nm-list div{flex:1;display:flex;align-items:center;gap:14px;border-bottom:1px solid #dddbd7;padding:0 12px}.nm-list div:last-child{border:0}.nm-list em{font-style:normal;font-family:'Libre Baskerville',Georgia,serif;font-weight:700;color:#ee2a24;font-size:36px;letter-spacing:-.045em;width:134px;text-align:center;text-shadow:0 4px 7px rgba(0,0,0,.14);flex:none;white-space:nowrap}
+.nm-list span{font-size:16px;line-height:18px;letter-spacing:.01em;white-space:nowrap}.nm-list b{color:#8d0c0f;font-weight:900}
+/* 7 */
+.rc-left{left:90px;top:212px;width:380px}.rc-left>*{position:static}.rc-h{font-weight:900;font-size:62px;line-height:59px;margin-top:38px;letter-spacing:-.01em}.rc-left p{font-size:13.4px;letter-spacing:.13em;line-height:27.4px;margin:44px 0 0;color:#f1f1f1}
+.s-rec::after{content:'';position:absolute;left:499px;top:60px;bottom:78px;width:1px;background:linear-gradient(180deg,transparent,#555 12%,#555 88%,transparent)}
+.rc-grid{left:577px;top:86px;width:612px;height:540px;display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:266px 274px}
+.rc-grid div{text-align:center;padding:0 12px;border-right:1px solid #555;border-bottom:1px solid #555}.rc-grid div:nth-child(3n){border-right:0}.rc-grid div:nth-child(n+4){border-bottom:0;padding-top:12px}
+.rc-grid em{display:block;font-style:normal;font-family:'Libre Baskerville',Georgia,serif;font-weight:700;color:#ee2a24;font-size:68px;letter-spacing:-.04em;line-height:74px}.rc-grid small{font-size:36px;margin-left:2px}
+.rc-grid i{display:block;height:1px;margin:10px 8px 22px;background:linear-gradient(90deg,transparent,#aaa,transparent)}.rc-grid b{display:block;font-weight:900;font-size:19px;line-height:21.5px}.rc-grid span{display:block;font-size:13.4px;line-height:18px;color:#9c9c9c;margin-top:18px}
+/* 8 */
+.vl-rule{left:78px;right:78px;top:168px;display:flex;align-items:center;gap:20px}.vl-rule i{flex:1;height:1.2px;background:linear-gradient(90deg,transparent,#231f20)}.vl-rule i:last-child{background:linear-gradient(90deg,#231f20,transparent)}.vl-rule span{font-weight:900;font-size:20.5px;letter-spacing:.24em}
+.vl-cards{left:74px;top:248px;width:1131px;display:flex;gap:12.5px}.vl-cards div{flex:1;height:320px;background:linear-gradient(180deg,#f1f0ed,#eceae7);border:1px solid #dfddd9;border-radius:4px;box-shadow:0 8px 14px rgba(0,0,0,.05);text-align:center;padding:21px 18px 0}
+.vl-cards img{width:55px;height:55px;border-radius:50%}.vl-cards b{display:block;color:#ee2a24;font-weight:900;font-size:24px;letter-spacing:.06em;margin-top:13px}.vl-cards i{display:block;width:55px;height:1.6px;background:#ee2a24;margin:12px auto 20px}.vl-cards p{margin:0;font-size:15.6px;line-height:21.4px}
+/* 9 */
+.tx-grid{left:99px;top:158px;width:1075px;display:grid;grid-template-columns:1fr 1fr;gap:14px}.tx{height:200px;background:linear-gradient(180deg,#f1f0ed,#eceae7);border:1px solid #dfddd9;border-radius:5px;display:flex;padding:9px 10px;gap:20px;overflow:hidden}
+.tx-ph{width:210px;height:182px;border-radius:8px;object-fit:cover;flex:none}.tx-sold{background:linear-gradient(135deg,#2b2b2b,#111);display:flex;align-items:center;justify-content:center}.tx-sold span{color:#fff;font-weight:900;letter-spacing:.3em;font-size:20px;border:2px solid #ee2a24;padding:8px 14px 8px 20px}
+.tx-b{min-width:0;padding-top:4px}.tx-b em{display:block;font-style:normal;font-family:'Libre Baskerville',Georgia,serif;font-weight:700;color:#ee2a24;font-size:38px;letter-spacing:-.045em;line-height:1.1;text-shadow:0 4px 6px rgba(0,0,0,.13);white-space:nowrap}
+.tx-b b{display:block;font-weight:900;font-size:14px;letter-spacing:.11em;line-height:17.5px;text-transform:uppercase;margin-top:7px;max-height:35px;overflow:hidden}.tx-ac{display:inline-block;background:#e0deda;border-radius:13px;font-size:10.8px;font-weight:700;letter-spacing:.3em;padding:6px 11px 6px 13px;margin-top:10px}
+.tx-b p{margin:10px 0 0;font-size:12.2px;line-height:15.6px;max-height:47px;overflow:hidden}
+.s-tx .ft{display:none}.tx-qr{left:99px;top:592px;width:940px;white-space:nowrap;display:flex;align-items:center;gap:16px;border-top:1px solid #e4e2de;padding-top:9px}.tx-qr svg{width:58px;height:58px;display:block}.tx-qr span{font-size:12.4px;letter-spacing:.24em;color:#55524f}.tx-qr p{margin:5px 0 0;font-size:21px}.tx-qr b{font-weight:900}
+/* 10 */
+.mk-shade{inset:0;background:rgba(22,23,22,.88)}.mk-left{left:82px;top:92px;width:380px}.mk-left>*{position:static}.mk-k{font-weight:900;font-size:21px;letter-spacing:.24em;line-height:29.5px}.mk-left>i{display:block;width:87px;height:1px;background:#bbb;margin:14px 0 96px}
+.mk-left .t1{font-weight:300;font-size:34px;line-height:1.1}.mk-left .t2{font-weight:900;font-size:57px;line-height:53px;margin-top:8px}.mk-left .t2 u{color:#ee2a24;text-decoration:none}.mk-left p{font-size:17.4px;line-height:24.6px;margin:36px 0 0;width:300px}
+.mk-lines{inset:0;width:100%;height:100%}.mk-c{background:#333;border-radius:3px;text-align:center;padding:14px 8px 13px;color:#fff}.mk-c>*{position:static}.mk-c img{width:44px;height:44px;display:block;margin:0 auto 4px}
+.mk-c b{display:block;font-weight:700;font-size:17px;line-height:19.5px}.mk-c span{display:block;font-size:11.6px;line-height:13.6px;margin-top:8px}
+.mk-hub{left:767px;top:258px;width:184px;height:184px;border-radius:50%;background:radial-gradient(circle at 50% 40%,#f1262a,#dd1b1f 70%,#c9171b);box-shadow:0 0 30px rgba(238,42,36,.25);display:flex;flex-direction:column;align-items:center;justify-content:center}
+.mk-hub>*{position:static}.mk-hub span{font-weight:400;font-size:29px;line-height:1}.mk-hub b{font-weight:900;font-size:39px;line-height:1.05}
+/* 11 */
+.s-map{background:#232323!important}.mp-left{left:90px;top:86px;width:520px}.mp-left>*{position:static}.mp-h{font-weight:300;font-size:56px;line-height:56px;margin-top:38px;letter-spacing:-.01em;white-space:nowrap}.mp-h b{display:block;font-weight:900}.mp-h u{color:#ee2a24;text-decoration:none}
+.mp-left p{font-size:17px;line-height:25px;margin:36px 0 0;width:420px;color:#f1f1f1}.mp-off{display:flex;gap:20px;margin-top:44px}.mp-off div{padding-right:20px;border-right:1px solid #555}.mp-off div:last-child{border:0;padding:0}
+.mp-off b{color:#ee2a24;font-weight:900;letter-spacing:.2em;font-size:16.5px;white-space:nowrap}.mp-off div:last-child b{color:#56c5cc}.mp-off i{display:block;width:34px;height:2px;background:#fff;margin:11px 0 14px}.mp-off span{font-size:14.5px;white-space:nowrap}
+.mp-sh{font-weight:900;font-size:20.5px;letter-spacing:.24em;margin-top:50px}.mp-shl{display:flex;gap:60px;margin-top:22px}.mp-shl span{display:flex;align-items:center;gap:17px;font-size:19px;letter-spacing:.24em}
+.mp-shl i{width:23px;height:23px;border-radius:50%;border:3px solid #fff;position:relative}.mp-shl i::after{content:'';position:absolute;inset:4px;border-radius:50%;background:#fff}
+.mp-svg{left:618px;top:34px;width:640px;height:594px}.mp-svg path{stroke:#232323;stroke-width:.55;stroke-linejoin:round}.mp-svg .c-t{fill:url(#pdT)}.mp-svg .c-o{fill:#e31f24}.mp-svg .c-n{fill:#56c5cc}.mp-svg .c-s{fill:url(#pdHatch)}.mp-svg .c-x{fill:#2e2e2e;stroke:#3d3d3d}
+.mp-svg text{font-family:Lato,Arial,sans-serif;fill:#fff}.mp-svg text.ct{font-size:9.5px;font-weight:700}.mp-svg circle.ct{fill:#fff}.mp-svg text.sh{font-size:10.5px;font-weight:900;letter-spacing:.04em}.mp-svg circle.sh{fill:#fff;stroke:#232323;stroke-width:1.6}
+.mp-svg text.hq{font-size:15px;font-weight:900;letter-spacing:.05em}.mp-svg circle.hq{fill:#ee2a24;stroke:#fff;stroke-width:2}.mp-svg text.rg{font-size:10px;font-weight:900;letter-spacing:.2em;fill:#0b3a3d}
+.mp-svg text.ct,.mp-svg text.sh,.mp-svg text.hq{paint-order:stroke;stroke:rgba(20,20,20,.55);stroke-width:2.4px}
+.mp-leg{left:640px;top:384px;width:330px}.mp-leg>div{position:relative;padding-left:33px;margin-bottom:15px}.mp-leg i{position:absolute;left:0;top:1px;width:20px;height:20px;border:1px solid #777;border-radius:2px}
+.mp-leg .c-t{background:#860e10}.mp-leg .c-o{background:#e31f24}.mp-leg .c-n{background:#56c5cc}.mp-leg .c-s{background:repeating-linear-gradient(45deg,#e31f24 0 3px,#7c0a0d 3px 5.6px)}
+.mp-leg b{display:block;font-weight:900;font-size:13.4px;letter-spacing:.13em}.mp-leg span{display:block;font-size:10.8px;color:#a5a5a5;margin-top:3px}
+/* 12 */
+.s-pr .hd{top:40px}.s-pr .hd .kick{font-size:21px}.s-pr .hd .t2{font-size:50px;margin-top:2px}
+.pr-line{left:170px;top:373px;width:690px;height:9px;margin-top:-4px;background:linear-gradient(90deg,#8d0c0f 0,#e9c9c7 25%,#a91216 27%,#edd3d1 53%,#d31a1e 55%,#f0d6d4 80%,#ee2a24 82%,#f6e3e1 100%)}
+.pr-n{top:373px;width:60px;height:60px;margin:-30px 0 0 -30px;border-radius:50%;background:#232323;color:#fff;box-shadow:0 0 0 5px #f8f7f5,0 0 0 6px #e4e2de;font-family:'Libre Baskerville',Georgia,serif;font-style:italic;font-weight:700;font-size:31px;display:flex;align-items:center;justify-content:center;padding-right:3px}
+.pr-n.on{background:radial-gradient(circle at 40% 40%,#e31f24,#9d1013)}.pr-s{width:260px;margin-left:-130px;display:flex;flex-direction:column;align-items:center}.pr-s>*{position:static}.pr-s.dn{top:410px}.pr-s.up{bottom:383px}
+.pr-s>i{width:1.4px;height:30px;background:#231f20}.pr-s.up>i{margin-top:14px}.pr-s.dn>i{margin-bottom:8px}.pr-s img{width:60px;height:60px}.pr-s b{font-weight:900;font-size:20px;line-height:20px;text-align:center;margin-top:4px;white-space:nowrap}
+.pr-s ul{margin:11px 0 0;padding:0 0 0 18px;font-size:13.6px;line-height:19.3px;align-self:center}
+.pr-arr{inset:0;width:100%;height:100%}.pr-c{width:98px;height:98px;margin:-49px 0 0 -49px;border-radius:50%;background:#232323;color:#fff;box-shadow:0 0 0 8px #f8f7f5,0 0 0 9px #ebe9e6;font-weight:900;font-size:13.6px;line-height:16px;text-align:center;display:flex;align-items:center;justify-content:center}
+.pr-five{left:1027px;top:373px;width:80px;margin:-52px 0 0 -40px;text-align:center;font-family:'Libre Baskerville',Georgia,serif;font-style:italic;font-weight:700;font-size:80px;color:#e9e7e3;line-height:1}
+.pr-sale{left:1027px;top:373px;width:100px;margin:-27px 0 0 -50px;text-align:center;font-weight:900;font-size:22px;line-height:23px}.pr-drop{left:1027px;top:409px;width:120px;margin-left:-60px;text-align:center;font-size:8.4px;font-weight:700;letter-spacing:.02em;transform:rotate(-3deg)}
+.pr-note{left:900px;top:551px;width:254px;text-align:center;font-size:12.2px;letter-spacing:.03em;line-height:16.6px;color:#7b7976}
+/* 13 */
+.s-team .ft{display:none}.s-team .hd{top:38px}.s-team .hd .t1{font-size:27px}.s-team .hd .t2{font-size:45px}
+.tm-grid{left:0;right:0;top:138px;display:grid;justify-content:center;column-gap:0}.tm-grid>div{display:flex;flex-direction:column;align-items:center;text-align:center;padding:0 4px}
+.tm-ph{object-fit:cover;object-position:50% 15%;border-radius:3px;flex:none}.tm-grid b{font-weight:900;font-size:12.6px;letter-spacing:.14em;text-transform:uppercase;margin-top:9px;line-height:1.15}.tm-grid b.sm{font-size:10.4px;letter-spacing:.08em}
+.tm-grid span{font-size:10.2px;margin-top:3px;line-height:1.2}.tm-grid em{font-style:normal;font-size:9.4px;font-weight:700;color:#b01519;letter-spacing:.08em;margin-top:2px}
+.tm-grid>div>i{font-style:normal;font-size:8.4px;color:#6f6d6a;background:#eceae7;border-radius:2px;padding:2.5px 7px 2.5px 16px;margin-top:5px;position:relative}.tm-grid>div>i::before{content:'';position:absolute;left:6px;top:3px;width:5px;height:5px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:#55524f}
+/* 15 */
+.s-close::before{display:none}.s-close{background:#f8f7f5!important}.cl-logo{left:90px;top:56px;width:206px}.cl-t1{left:92px;top:184px;font-weight:300;font-size:55px;line-height:1}.cl-t2{left:88px;top:246px;font-weight:900;font-size:92px;line-height:1;letter-spacing:-.01em;white-space:nowrap}
+.cl-p{left:92px;top:356px;width:520px;margin:0;font-size:21.6px;line-height:30px}.cl-i1,.cl-i2,.cl-i3{object-fit:cover;box-shadow:0 10px 26px rgba(0,0,0,.22)}.cl-i1{left:716px;top:52px;width:256px;height:232px}.cl-i2{left:765px;top:300px;width:207px;height:186px}.cl-i3{left:992px;top:92px;width:252px;height:394px}
+.cl-band{left:0;right:0;top:506px;bottom:0;background:linear-gradient(180deg,#e9e7e3,#e4e2de)}.cl-band>*{position:absolute}.cl-row{left:85px;right:385px;top:30px;display:flex;align-items:flex-start;gap:26px}.cl-row>*{position:static}
+.cl-who{border-left:4px solid #c9c7c3;padding:1px 0 1px 20px;min-width:205px}.cl-who b{display:block;color:#ee2a24;font-weight:900;font-size:19.5px;text-transform:uppercase;white-space:nowrap}.cl-who em{display:block;font-style:normal;font-size:11.5px;color:#55524f;margin:1px 0 4px}.cl-who span{display:block;font-size:14.6px;line-height:22px}
+.cl-qr{border-left:4px solid #c9c7c3;padding-left:20px;display:flex;gap:14px;align-items:center}.cl-qr svg{width:84px;height:84px;display:block}.cl-qr b{display:block;font-weight:900;font-size:17px;line-height:20.5px}.cl-qr span{display:block;font-size:10.4px;color:#55524f;margin-top:5px;white-space:nowrap}
+.cl-off{left:905px;right:40px;top:14px;border-left:4px solid #c9c7c3;padding-left:20px}.cl-off>*{position:static}.cl-off div{margin-bottom:9px}.cl-off b{display:block;font-weight:900;font-size:11px;letter-spacing:.2em;color:#ee2a24}.cl-off span{display:block;font-size:11.6px;line-height:15.4px;color:#231f20}
+.s-close .ft{bottom:22px}.s-close .pg{bottom:15px;background:transparent}
+/* present + print */
+body.present{background:#000;overflow:hidden}body.present .bar,body.present .hint{display:none}body.present .deck{padding:0}body.present .slide{display:none;margin:0;box-shadow:none}body.present .slide.on{display:block}
+@page{size:1280px 720px;margin:0}
+@media print{ body{background:#fff}.bar,.hint{display:none!important}.deck{padding:0!important;zoom:1!important}.slide{margin:0!important;box-shadow:none!important;outline:0!important;break-after:page;page-break-after:always;display:block!important}.slide:last-child{break-after:auto;page-break-after:auto} }
+`;
+/* ---- model: everything the deck prints, read from Terra right now ---- */
+function _pdBio(key){ let b=null; try{ b=(typeof getAdvisorBio==='function') ? getAdvisorBio(key) : null; }catch(e){} return b||{}; }
+function _pdPerson(b){ return { name:b.name||'', title:b.title||'Advisor', desig:b.designationsStr||'', phone:b.cell||b.directLine||b.phone||'', email:b.email||'', photo:b.headshotUrl||'', office:_pdOfficeName(b.office||b.location) }; }
+function _pdDeals(){ const c=(typeof allDealsCompany!=='undefined' && allDealsCompany) || []; return c.length ? c : ((typeof allDeals!=='undefined' && allDeals) || []); }
+function _pdDealSlot(d){
+  const county=String(d.county||'').replace(/\s*county\s*$/i,'').trim(), name=(typeof _mrDealName==='function') ? _mrDealName(d) : (d.projectName||d.propertyAddress||'Property');
+  const ts=(typeof _elcSoldTs==='function') ? _elcSoldTs(d) : 0, when=ts ? new Date(ts).toLocaleDateString('en-US',{month:'long', year:'numeric'}) : '';
+  const use=String(d.buyerUse||'').trim();
+  let photo=''; try{ photo=(typeof _llrPhoto==='function') ? _llrPhoto(d) : (d.primaryPhotoUrl||''); }catch(e){}
+  let acres=''; try{ acres=(typeof _llrAcres==='function') ? _llrAcres(d) : String(d.acreage||''); }catch(e){}
+  return { dealId:d.id, price:(typeof _elcSalePrice==='function') ? _elcSalePrice(d) : _pdNum(d.purchasePrice||d.contractPrice), title:name+(county && !new RegExp(county,'i').test(name) ? ' - '+county+' County' : (county && !/county/i.test(name) ? ' County' : '')),
+    acres:String(acres||''), desc:[when ? 'Sold '+when : 'Sold', use ? 'buyer’s planned use: '+use : ''].filter(Boolean).join(' — '), photo:_pdUrlOk(photo) ? photo : '' };
+}
+function _pdAutoSales(uid){
+  const b=_pdBio(uid), em=String(b.email||'').toLowerCase();
+  const H={ isWon:d => { const s=(typeof STAGE_ALIAS!=='undefined' && STAGE_ALIAS[d.stage]) || d.stage || ''; return (typeof isWonStage==='function') ? isWonStage(s) : /closed won|^sold$/i.test(s); },
+    price:d => (typeof _elcSalePrice==='function') ? _elcSalePrice(d) : _pdNum(d.purchasePrice||d.contractPrice), ts:d => (typeof _elcSoldTs==='function') ? (_elcSoldTs(d)||0) : 0,
+    offices:d => { try{ return _llrDealOffices(d); }catch(e){ return new Set(); } },
+    has:(d,u) => d.advisorUid===u || d.coAdvisorUid===u || (d.coAdvisorUids||[]).includes(u) || (d.coAdvisors||[]).some(c => c && (c.uid===u || (em && String(c.email||'').toLowerCase()===em))) || (em && String(d.advisorEmail||'').toLowerCase()===em),
+    slot:_pdDealSlot };
+  return _pdPickSales(_pdDeals(), uid, _pdOfficeName(b.office||b.location), Date.now(), H);
+}
+function _pdBlankDraft(){ return { sales:[null,null,null,null], letterOffice:'', showLeader:true }; }
+function _pdDraft(uid){ const st=window._pdState; if(!st.draft[uid]){ const s=st.saved[uid]||{}; st.draft[uid]={ sales:[0,1,2,3].map(i => { const m=(s.sales||[])[i]; return (m && m.manual) ? {...m} : null; }), letterOffice:PD_OFFICES.includes(s.letterOffice) ? s.letterOffice : '', showLeader:s.showLeader!==false }; } return st.draft[uid]; }
+function _pdModel(uid){
+  const cfg=_pdCfg(), b=_pdBio(uid), adv=_pdPerson(b), dr=_pdDraft(uid), office=dr.letterOffice||adv.office, lt=cfg.letters[office]||cfg.letters.Tampa;
+  const sb=_pdBio(lt.signer), signer=_pdPerson(sb);
+  const roster=(typeof _mktAdvisorList==='function') ? _mktAdvisorList() : ((typeof _bioAdvisorList==='function') ? _bioAdvisorList() : []);
+  const team=_pdTeam(roster.map(a => (a && a.designationsStr!==undefined) ? a : _pdBio(a && (a.uid||a.email))));
+  const leader=(dr.showLeader && signer.email && signer.email.toLowerCase()!==String(adv.email||'').toLowerCase()) ? signer : null;
+  let base=PD_A; try{ base=new URL(PD_A, location.href).href; }catch(e){}
+  return { advisor:adv, letter:{ heading:lt.heading, paras:_pdParas(lt.body), closing:lt.closing||'With gratitude,', name:signer.name||lt.signer, photo:signer.photo }, letterOffice:office,
+    stats:cfg.stats, chart:cfg.chart, founded:cfg.founded, years:String(new Date().getFullYear()-cfg.founded), sales:_pdSlots(_pdAutoSales(uid), dr.sales), team, offices:cfg.offices, leader, assets:base,
+    built:new Date().toLocaleDateString('en-US',{month:'short', day:'numeric', year:'numeric'}) };
+}
+/* ---- the tab ---- */
+function _pdIsAdminView(){ return !!(typeof currentUser!=='undefined' && currentUser && currentUser.isAdmin && !(typeof adminViewAsAdvisor!=='undefined' && adminViewAsAdvisor) && !(typeof staffViewMode!=='undefined' && staffViewMode)); }
+function _pdAdvisors(){ try{ return (typeof _docAdvList==='function') ? _docAdvList() : []; }catch(e){ return []; } }
+// Advisors build their own deck; staff, admins, office managers and dual-role people (Pat) pick who it is for.
+function _pdCanPick(){ const u=(typeof currentUser!=='undefined' && currentUser) || null; if(!u) return false;
+  return !!(u.isAdmin || u.isStaff || u.isOfficeManager || u.isDualRole || (typeof isStaffView==='function' && isStaffView()) || !_pdAdvisors().some(a => a.uid===u.uid)); }
+function _pdDefaultUid(){ const u=(typeof currentUser!=='undefined' && currentUser) || null; if(!u) return ''; const L=_pdAdvisors();
+  if(u.isStaff || u.isDualRole) return '';   // staff / Pat build for someone else — make them choose
+  return L.some(a => a.uid===u.uid) ? u.uid : ''; }
+function _pdInjectStyles(){
+  if(document.getElementById('pd-styles')) return;
+  const st=document.createElement('style'); st.id='pd-styles';
+  st.textContent=`
+  .pd-wrap{padding:1.25rem 1.5rem;max-width:1180px;color:var(--text-1)}
+  .pd-head{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem;margin-bottom:.35rem}
+  .pd-h{font-size:1.15rem;font-weight:800;margin:0}
+  .pd-sub{font-size:.85rem;color:var(--text-2);margin:0 0 1rem;line-height:1.5;max-width:860px}
+  .pd-card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:1rem 1.1rem;margin-bottom:1rem}
+  .pd-card h3{font-size:.95rem;font-weight:800;margin:0 0 .5rem;color:var(--text-1)}
+  .pd-note{font-size:.8rem;color:var(--text-2);line-height:1.5;margin:.25rem 0 .6rem}
+  .pd-row{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem}
+  .pd-who{display:flex;gap:.9rem;align-items:center;margin:.6rem 0}
+  .pd-who img,.pd-who .pd-ini{width:64px;height:76px;border-radius:8px;object-fit:cover;object-position:50% 15%;flex:none}
+  .pd-ini{display:flex;align-items:center;justify-content:center;background:#0d9488;color:#fff;font-weight:800;font-size:1.2rem}
+  .pd-who b{display:block;font-size:1rem;color:var(--text-1)} .pd-who span{display:block;font-size:.82rem;color:var(--text-2);line-height:1.45}
+  .pd-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:.7rem .9rem;margin:.5rem 0 .2rem}
+  .pd-form label,.pd-lbl{display:block;font-size:.75rem;font-weight:700;color:var(--text-2);margin-bottom:.2rem}
+  .pd-in{width:100%;box-sizing:border-box;border:1px solid var(--border);background:var(--surface);color:var(--text-1);border-radius:8px;padding:6px 10px;font-size:.85rem;min-height:36px;font-family:inherit}
+  textarea.pd-in{min-height:64px;line-height:1.45;resize:vertical}
+  .pd-chk{display:flex;align-items:center;gap:.5rem;font-size:.85rem;color:var(--text-1);min-height:36px;cursor:pointer}
+  .pd-chk input{width:18px;height:18px;accent-color:#0d9488}
+  .pd-sales{display:grid;grid-template-columns:repeat(auto-fit,minmax(255px,1fr));gap:.8rem}
+  .pd-sale{border:1px solid var(--border);border-radius:10px;padding:.7rem;background:var(--surface-2)}
+  .pd-sale .pd-src{font-size:.74rem;font-weight:800;color:var(--text-2);margin-bottom:.45rem;min-height:1.1rem}
+  .pd-thumb{width:100%;height:110px;border-radius:8px;object-fit:cover;display:block;margin-bottom:.5rem;background:#1f2937}
+  .pd-thumb.none{display:flex;align-items:center;justify-content:center;text-align:center;padding:0 .6rem;line-height:1.5;color:#fff;font-size:.75rem;font-weight:800;letter-spacing:.2em}
+  .pd-sale .pd-lbl{margin-top:.4rem}
+  .pd-btn{display:inline-flex;align-items:center;justify-content:center;gap:.35rem;border-radius:8px;padding:.45rem .9rem;font-size:.85rem;font-weight:700;min-height:36px;cursor:pointer;text-decoration:none;border:1px solid var(--border);background:var(--surface);color:var(--text-1)}
+  .pd-btn-go{background:#0d9488;border-color:#0d9488;color:#fff}
+  .pd-btn-sm{font-size:.75rem;padding:.3rem .6rem;min-height:30px}
+  .pd-btn[disabled]{opacity:.6;cursor:default}
+  .pd-btn:focus-visible,.pd-in:focus-visible{outline:3px solid #0d9488;outline-offset:2px}
+  .pd-banner{border:1px solid #f59e0b;background:#fffbeb;color:#78350f;border-radius:10px;padding:.6rem .8rem;font-size:.82rem;margin-bottom:1rem;line-height:1.5}
+  html.dark .pd-banner{background:#3b2a08;color:#fde68a;border-color:#b45309}
+  .pd-warn{font-size:.8rem;font-weight:700;color:#b45309;margin:.2rem 0} html.dark .pd-warn{color:#fbbf24}
+  .pd-dirty{font-size:.78rem;font-weight:700;color:#b45309} html.dark .pd-dirty{color:#fbbf24}
+  .pd-sec{font-size:.8rem;font-weight:800;color:var(--text-1);margin:1rem 0 .1rem;text-transform:uppercase;letter-spacing:.04em}
+  .pd-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem;margin:0 0 1rem}
+  @media (max-width:767px){ .pd-wrap{padding:1rem} .pd-in{font-size:16px} }
+  @media (pointer:coarse){ .pd-in,.pd-btn,.pd-chk{min-height:44px} }`;
+  document.head.appendChild(st);
+}
+function _pdLocalKey(uid){ return 'terraPitchDeck_'+uid; }
+async function _pdLoad(uid){
+  const st=window._pdState; if(!uid || st.loading) return; st.loading=true; st.err='';
+  try{ const {doc,getDoc}=_fbFns; const d=await getDoc(doc(_fbDb,'pitchDecks',uid)); st.saved[uid]=d.exists() ? (d.data()||{}) : {}; st.local=false; }
+  catch(e){ if(e && e.code==='permission-denied'){ st.local=true; try{ st.saved[uid]=JSON.parse(localStorage.getItem(_pdLocalKey(uid))||'{}')||{}; }catch(_){ st.saved[uid]={}; } } else { st.saved[uid]={}; st.err=(e && e.message) || String(e); } }
+  st.loadedFor=uid; st.loading=false; delete st.draft[uid]; st.dirty=false;
+}
+function _pdSaleCard(i, s, name, office){
+  const e=_pdEsc, f=(k, lbl, val, extra) => `<label class="pd-lbl" for="pd-s${i}-${k}">${lbl}</label><input id="pd-s${i}-${k}" class="pd-in" data-i="${i}" data-k="${k}" value="${e(val)}" oninput="window._pdSet(this)" ${extra||''}>`;
+  return `<div class="pd-sale"><div class="pd-src" id="pd-src-${i}">${e(_pdSrcLabel(s.src, name, office))}</div>
+    ${s.photo ? `<img class="pd-thumb" src="${e(s.photo)}" alt="Photo for transaction ${i+1}">` : `<div class="pd-thumb none">NO PHOTO — PRINTS A SOLD TILE</div>`}
+    ${f('price','Sale price', s.price ? _pdMoney(s.price) : '', 'inputmode="numeric" placeholder="$0"')}${f('title','Title — property · county', s.title, 'maxlength="90" placeholder="e.g. Wesley Chapel Hospital Tract - Pasco County"')}${f('acres','Acres', s.acres, 'maxlength="16" placeholder="e.g. 22.41"')}
+    <label class="pd-lbl" for="pd-s${i}-desc">Description (one or two lines)</label><textarea id="pd-s${i}-desc" class="pd-in" data-i="${i}" data-k="desc" maxlength="150" oninput="window._pdSet(this)" placeholder="e.g. Sold to be developed for 377 apartment units">${e(s.desc)}</textarea>
+    <div class="pd-row" style="margin-top:.55rem"><label class="pd-btn pd-btn-sm" for="pd-s${i}-file">⬆ ${s.photo?'Change':'Add'} photo</label><input id="pd-s${i}-file" type="file" accept="image/*" data-i="${i}" onchange="window._pdPhoto(this)" style="position:absolute;width:1px;height:1px;opacity:0">
+      ${s.manual ? `<button type="button" class="pd-btn pd-btn-sm" onclick="window._pdAuto(${i})" title="Drop what was typed and let Terra pick this sale again">↺ Back to automatic</button>` : ''}</div></div>`;
+}
+function _pdCfgForm(){
+  const e=_pdEsc, st=window._pdState, c=st.cfgDraft, L=_pdAdvisors().map(a => ({name:a.name, email:String(_pdBio(a.uid).email||'').toLowerCase()})).filter(a => a.email);
+  const f=(k, lbl, val, extra) => `<div><label for="pd-c-${k}">${lbl}</label><input id="pd-c-${k}" class="pd-in" data-k="${k}" value="${e(val)}" oninput="window._pdCfgSet(this)" ${extra||''}></div>`;
+  return `<p class="pd-note">These apply to every deck anyone builds. The years-in-business tile counts up from ${PD_DEFAULTS.founded} by itself.</p>
+    <div class="pd-sec">Company numbers (page 6)</div><div class="pd-form">${f('stats.acres','Total acres sold',c.stats.acres)}${f('stats.total','Land transactions since 1992',c.stats.total)}${f('stats.recent','Closed since 2020',c.stats.recent)}${f('stats.deals','Transactions since inception',c.stats.deals)}${f('stats.pace','Closed per week since 2003',c.stats.pace)}${f('stats.avg','Average transaction size',c.stats.avg)}</div>
+    <div class="pd-sec">Transaction value chart (page 6) — $ millions per bar</div><div class="pd-form" style="grid-template-columns:repeat(auto-fit,minmax(110px,1fr))">${Object.keys(c.chart).sort().map(y => f('chart.'+y, y, c.chart[y], 'inputmode="numeric"')).join('')}</div>
+    ${PD_OFFICES.map(o => `<div class="pd-sec">${o} — letter (page 3) and office (page 15)</div><div class="pd-form">
+      <div><label for="pd-c-l-${o}">Letter signed by</label><select id="pd-c-l-${o}" class="pd-in" data-k="letters.${o}.signer" onchange="window._pdCfgSet(this)">${(L.some(a => a.email===c.letters[o].signer) ? L : [{name:c.letters[o].signer, email:c.letters[o].signer}].concat(L)).map(a => `<option value="${e(a.email)}"${a.email===c.letters[o].signer?' selected':''}>${e(a.name)}</option>`).join('')}</select></div>
+      ${f('letters.'+o+'.heading','Letter heading',c.letters[o].heading,'maxlength="48"')}${f('offices.'+o+'.line1','Office street address',c.offices[o].line1,'maxlength="60"')}${f('offices.'+o+'.line2','City, state, ZIP',c.offices[o].line2,'maxlength="60"')}${f('offices.'+o+'.phone','Office phone',c.offices[o].phone,'maxlength="20" inputmode="tel"')}</div>
+      <label class="pd-lbl" for="pd-c-b-${o}">Letter text — blank line between paragraphs (about 190 words fits the page)</label><textarea id="pd-c-b-${o}" class="pd-in" style="min-height:150px" data-k="letters.${o}.body" oninput="window._pdCfgSet(this)">${e(c.letters[o].body)}</textarea>`).join('')}
+    <div class="pd-row" style="margin-top:.9rem"><button type="button" class="pd-btn pd-btn-go" onclick="window._pdCfgSave(this)">💾 Save deck settings</button><button type="button" class="pd-btn" onclick="window._pdCfgToggle(false)">Cancel</button><button type="button" class="pd-btn" onclick="window._pdCfgDefaults()">↺ Put back the built-in wording and numbers</button><span class="pd-dirty" id="pd-dirty-cfg" role="status"></span></div>`;
+}
+function _pdRender(){
+  const st=window._pdState, e=_pdEsc, L=_pdAdvisors(), pick=_pdCanPick(), uid=st.uid;
+  const head=`<div class="pd-head"><h2 class="pd-h">🎤 Pitch Deck</h2>${(typeof _tgBtn==='function') ? _tgBtn('pitchDeck') : ''}</div>
+    <p class="pd-sub">The 15-page landowner deck (“We know this land.”), rebuilt from Terra every time you run it — the advisor’s bio, the letter for their office, the company numbers, their four largest sales, the team and the office details are all read at that moment.</p>`;
+  const picker=pick ? `<div class="pd-form"><div><label for="pd-adv">Who is presenting?</label><select id="pd-adv" class="pd-in" onchange="window._pdPick(this.value)"><option value="">Choose an advisor…</option>${L.map(a => `<option value="${e(a.uid)}"${a.uid===uid?' selected':''}>${e(a.name)}</option>`).join('')}</select></div></div>` : '';
+  if(!uid){ setContent(`<div class="pd-wrap">${head}<div class="pd-card"><h3>1 · Presenting advisor</h3>${picker || `<p class="pd-note">Your advisor profile was not found — ask an admin to check 👥 Users.</p>`}<p class="pd-note">Pick the advisor the deck is for. Their 👤 Bio fills the contents page, the team page and the last page.</p></div></div>`); return; }
+  if(st.loadedFor!==uid){ setContent(`<div class="pd-wrap">${head}<div class="pd-card"><p class="pd-note">Loading…</p></div></div>`); return; }
+  const b=_pdBio(uid), adv=_pdPerson(b), dr=_pdDraft(uid), M=_pdModel(uid), cfg=_pdCfg();
+  const miss=[!adv.photo && 'headshot', !b.cell && 'cell number', !b.title && 'title'].filter(Boolean);
+  const own=M.sales.filter(s => s.src==='own').length;
+  const body=`<div class="pd-card"><h3>1 · Presenting advisor</h3>${picker}
+      <div class="pd-who">${adv.photo ? `<img src="${e(adv.photo)}" alt="">` : `<div class="pd-ini">${e(adv.name.split(/\s+/).map(w => w[0]||'').slice(0,2).join('').toUpperCase())}</div>`}<div><b>${e(b.nameWithDesignations||adv.name)}</b><span>${e(adv.title)} · ${e(adv.office)} office</span><span>${e([adv.phone, adv.email].filter(Boolean).join(' · '))}</span></div></div>
+      ${miss.length ? `<p class="pd-warn">⚠️ The 👤 Bio has no ${e(miss.join(', '))} — the deck will print without ${miss.length>1?'them':'it'}. Add ${miss.length>1?'them':'it'} on the 👤 Bio tab and build again.</p>` : ''}
+      <div class="pd-form"><div><label for="pd-letter">Leadership letter (page 3)</label><select id="pd-letter" class="pd-in" data-k="letterOffice" onchange="window._pdOpt(this)"><option value="">Automatic — ${e(adv.office)} office (${e(_pdBio(cfg.letters[adv.office].signer).name||cfg.letters[adv.office].signer)})</option>${PD_OFFICES.map(o => `<option value="${o}"${dr.letterOffice===o?' selected':''}>${o} — ${e(_pdBio(cfg.letters[o].signer).name||cfg.letters[o].signer)}</option>`).join('')}</select></div>
+        <div><span class="pd-lbl">Last page (page 15)</span><label class="pd-chk"><input type="checkbox" data-k="showLeader" ${dr.showLeader?'checked':''} onchange="window._pdOpt(this)"> Also print the letter’s signer next to ${e(adv.name.split(' ')[0]||'the advisor')}</label></div></div></div>
+    <div class="pd-card"><h3>2 · Highlighted transactions (page 9)</h3>
+      <p class="pd-note">Terra picks ${e(adv.name.split(' ')[0]||'the advisor')}’s four largest closed sales by sale price${own<4 ? ` — ${own ? 'only '+own : 'none'} on Terra, so the rest are recent large sales from the ${e(adv.office)} office, then the nearest office` : ''}. Type over anything to change it; a typed sale stays until you press ↺ Back to automatic. DO NOT MARKET cards and leases are never used.</p>
+      <div class="pd-sales">${M.sales.map((s,i) => _pdSaleCard(i, s, adv.name, adv.office)).join('')}</div></div>
+    <div class="pd-actions"><button type="button" class="pd-btn pd-btn-go" onclick="window._pdBuild(this)">🎤 Build pitch deck</button><button type="button" class="pd-btn" onclick="window._pdSave(this)">💾 Save these choices</button><span class="pd-dirty" id="pd-dirty" role="status">${st.dirty?'Unsaved changes':''}</span>
+      <span class="pd-note" style="margin:0">Opens in a new window — 🖨 Save as PDF, ▶ Present, or ✏️ edit any wording for that copy.</span></div>`;
+  const admin=_pdIsAdminView() ? `<div class="pd-card"><div class="pd-row"><h3 style="margin:0">⚙ Deck settings — numbers, letters, offices</h3>${st.cfgOpen ? '' : `<button type="button" class="pd-btn pd-btn-sm" onclick="window._pdCfgToggle(true)">Open</button>`}</div>${st.cfgOpen ? _pdCfgForm() : `<p class="pd-note" style="margin-bottom:0">Admins only. Change the company numbers on page 6, the three office letters, and the office addresses + phones on the last page.</p>`}</div>` : '';
+  const banner=(st.local ? `<div class="pd-banner">⚠️ Typed sales and options are being kept in <b>this browser only</b> — the one-time Firestore rule in docs/pitchdeck-firestore-rules.md has not been published yet. Decks still build normally.</div>` : '')+(st.err ? `<div class="pd-banner">⚠️ ${e(st.err)}</div>` : '');
+  setContent(`<div class="pd-wrap">${head}${banner}${body}${admin}</div>`);
+}
+function viewPitchDeck(){
+  if(typeof activeChart!=='undefined' && activeChart){ try{ activeChart.destroy(); }catch(e){} activeChart=null; }
+  if(typeof _tgBounce==='function' && _tgBounce('pitchDeck')) return;
+  _pdInjectStyles();
+  const st=window._pdState; if(!st.uid) st.uid=_pdDefaultUid();
+  if(st.uid && !_pdCanPick() && currentUser && st.uid!==currentUser.uid) st.uid=_pdDefaultUid();   // an advisor only ever builds their own
+  _pdRender();
+  if(st.uid && st.loadedFor!==st.uid && !st.loading) _pdLoad(st.uid).then(() => { if(currentView==='pitchDeck') _pdRender(); });
+}
+function _pdMarkDirty(){ const st=window._pdState; st.dirty=true; const h=document.getElementById('pd-dirty'); if(h) h.textContent='Unsaved changes'; }
+window._pdPick=function(uid){ const st=window._pdState; if(!_pdCanPick()) return; st.uid=String(uid||''); st.dirty=false; _pdRender();
+  if(st.uid && st.loadedFor!==st.uid) _pdLoad(st.uid).then(() => { if(currentView==='pitchDeck') _pdRender(); }); };
+// Typing in a slot makes that slot hand-typed, starting from what was showing.
+window._pdSet=function(el){
+  const st=window._pdState, uid=st.uid, i=+el.dataset.i, k=el.dataset.k; if(!uid || !(i>=0 && i<4) || !['price','title','acres','desc'].includes(k)) return;
+  const dr=_pdDraft(uid); if(!dr.sales[i]){ const cur=_pdSlots(_pdAutoSales(uid), dr.sales)[i]||{}; dr.sales[i]={manual:true, price:cur.price||0, title:cur.title||'', acres:cur.acres||'', desc:cur.desc||'', photo:cur.photo||''}; }
+  dr.sales[i][k]=(k==='price') ? _pdNum(el.value) : String(el.value||'').slice(0,150);
+  const s=document.getElementById('pd-src-'+i); if(s) s.textContent=_pdSrcLabel('manual'); _pdMarkDirty();
+};
+window._pdAuto=function(i){ const st=window._pdState; if(!st.uid) return; _pdDraft(st.uid).sales[i]=null; st.dirty=true; _pdRender(); };
+window._pdOpt=function(el){ const st=window._pdState; if(!st.uid) return; const dr=_pdDraft(st.uid);
+  if(el.dataset.k==='letterOffice') dr.letterOffice=PD_OFFICES.includes(el.value) ? el.value : ''; else if(el.dataset.k==='showLeader') dr.showLeader=!!el.checked; _pdMarkDirty(); };
+window._pdPhoto=async function(input){
+  const st=window._pdState, uid=st.uid, i=+input.dataset.i, file=input.files && input.files[0]; if(!uid || !file || !(i>=0 && i<4)) return;
+  if(!/^image\//.test(file.type||'')){ showToast('Choose an image file (JPG or PNG)','error'); return; }
+  const lbl=document.querySelector('label[for="pd-s'+i+'-file"]'), done=(typeof elcBusy==='function') ? elcBusy(lbl,'Uploading…') : () => {};
+  try{ const blob=(typeof _mrShrinkImage==='function') ? await _mrShrinkImage(file, 1400, .85) : file;
+    const url=await _mrUploadBlob('dealPhotos/_market/pitch_'+uid+'_'+i+'_'+Date.now()+'.jpg', blob, 'image/jpeg');
+    const dr=_pdDraft(uid); if(!dr.sales[i]){ const cur=_pdSlots(_pdAutoSales(uid), dr.sales)[i]||{}; dr.sales[i]={manual:true, price:cur.price||0, title:cur.title||'', acres:cur.acres||'', desc:cur.desc||'', photo:''}; }
+    dr.sales[i].photo=url; st.dirty=true; done(); showToast('Photo added','success'); if(currentView==='pitchDeck') _pdRender(); }
+  catch(e){ done(); showToast('Could not upload the photo: '+((e && e.message)||e),'error'); }
+};
+async function _pdSaveDraft(uid){
+  const st=window._pdState, dr=_pdDraft(uid), u=(typeof currentUser!=='undefined' && currentUser) || {};
+  const rec={ advisorUid:uid, sales:dr.sales.map(s => (s && s.manual) ? {manual:true, price:_pdNum(s.price), title:String(s.title||'').slice(0,90), acres:String(s.acres||'').slice(0,16), desc:String(s.desc||'').slice(0,150), photo:_pdUrlOk(s.photo) ? s.photo : ''} : null),
+    letterOffice:dr.letterOffice||'', showLeader:dr.showLeader!==false, updatedAt:Date.now(), updatedBy:u.uid||'', updatedByName:u.name||u.email||'' };
+  try{ const {doc,setDoc}=_fbFns; await setDoc(doc(_fbDb,'pitchDecks',uid), rec); st.local=false; }
+  catch(e){ if(e && e.code==='permission-denied'){ st.local=true; try{ localStorage.setItem(_pdLocalKey(uid), JSON.stringify(rec)); }catch(_){} } else throw e; }
+  st.saved[uid]=rec; st.dirty=false; return st.local;
+}
+window._pdSave=async function(btn){
+  const st=window._pdState; if(!st.uid) return; const done=(typeof elcBusy==='function') ? elcBusy(btn,'Saving…') : () => {};
+  try{ const local=await _pdSaveDraft(st.uid); done(); showToast(local ? 'Saved in this browser only — the pitchDecks Firestore rule is not published yet' : 'Saved', local ? 'warning' : 'success'); if(currentView==='pitchDeck') _pdRender(); }
+  catch(e){ done(); showToast('Could not save: '+((e && e.message)||e),'error'); }
+};
+window._pdBuild=async function(btn){
+  const st=window._pdState; if(!st.uid){ showToast('Pick the advisor first','warning'); return; }
+  const win=window.open('','_blank','width=1340,height=880'); if(!win){ showToast('Pop-up blocked — allow pop-ups for Terra to build the pitch deck.','error'); return; }
+  try{ win.document.write('<title>Building the pitch deck…</title><body style="font:16px system-ui;padding:40px;color:#444">Building the pitch deck…</body>'); }catch(e){}
+  const done=(typeof elcBusy==='function') ? elcBusy(btn,'Building…') : () => {};
+  try{ if(st.dirty){ try{ await _pdSaveDraft(st.uid); }catch(_){} }
+    const html=_pdDeckHtml(_pdModel(st.uid)); win.document.open(); win.document.write(html); win.document.close(); done(); if(currentView==='pitchDeck') _pdRender(); }
+  catch(e){ done(); try{ win.close(); }catch(_){} console.error('[pitchdeck] build', e); showToast('Could not build the deck: '+((e && e.message)||e),'error',8000); }
+};
+/* admin deck settings */
+window._pdCfgToggle=function(on){ const st=window._pdState; if(!_pdIsAdminView()) return; st.cfgOpen=!!on; st.cfgDraft=on ? JSON.parse(JSON.stringify(_pdCfg())) : null; _pdRender(); };
+window._pdCfgDefaults=function(){ const st=window._pdState; if(!_pdIsAdminView() || !st.cfgOpen) return; const D=PD_DEFAULTS; st.cfgDraft=JSON.parse(JSON.stringify({founded:D.founded, stats:D.stats, chart:D.chart, letters:D.letters, offices:D.offices})); _pdRender(); const h=document.getElementById('pd-dirty-cfg'); if(h) h.textContent='Built-in wording restored — press Save to keep it'; };
+window._pdCfgSet=function(el){ const st=window._pdState; if(!st.cfgDraft) return; const path=String(el.dataset.k||'').split('.'); let o=st.cfgDraft; for(let i=0;i<path.length-1;i++){ o=o[path[i]]; if(!o || typeof o!=='object') return; }
+  o[path[path.length-1]]=el.value; const h=document.getElementById('pd-dirty-cfg'); if(h) h.textContent='Unsaved changes'; };
+window._pdCfgSave=async function(btn){
+  const st=window._pdState; if(!_pdIsAdminView() || !st.cfgDraft) return; const c=st.cfgDraft, t=(v,n) => String(v==null?'':v).trim().slice(0,n);
+  const payload={ stats:{}, chart:{}, letters:{}, offices:{}, updatedAt:Date.now(), updatedBy:(currentUser && currentUser.email)||'' };
+  Object.keys(PD_DEFAULTS.stats).forEach(k => { payload.stats[k]=t(c.stats[k],14)||PD_DEFAULTS.stats[k]; });
+  for(const y of Object.keys(PD_DEFAULTS.chart)){ const n=_pdNum(c.chart[y]); if(!n){ showToast('Chart '+y+' needs a number (in $ millions)','error'); return; } payload.chart[y]=n; }
+  for(const o of PD_OFFICES){ const l=c.letters[o], body=String(l.body||'').trim(); if(!body){ showToast('The '+o+' letter is empty','error'); return; }
+    payload.letters[o]={ signer:t(l.signer,80).toLowerCase(), heading:t(l.heading,48)||PD_DEFAULTS.letters[o].heading, closing:t(l.closing,40)||'With gratitude,', body:body.slice(0,2400) };
+    payload.offices[o]={ line1:t(c.offices[o].line1,60), line2:t(c.offices[o].line2,60), phone:t(c.offices[o].phone,20) }; }
+  const done=(typeof elcBusy==='function') ? elcBusy(btn,'Saving…') : () => {};
+  try{ const {doc,setDoc}=_fbFns; await setDoc(doc(_fbDb,'eos','settings'), {pitchDeck:payload}, {merge:true});
+    APP_CONFIG.pitchDeck=payload; st.cfgDraft=null; st.cfgOpen=false; done(); showToast('Deck settings saved — every deck built from now on uses them','success'); if(currentView==='pitchDeck') _pdRender(); }
+  catch(e){ done(); showToast('Could not save: '+((e && e.message)||e),'error'); }
+};
+window.viewPitchDeck = viewPitchDeck; window._pdDeckHtml=_pdDeckHtml; window._pdModel=_pdModel;
+/* ═══ end PITCHDECK-20261203 ═══ */
+
 
 
 function renderCurrentView(){
@@ -14970,7 +15570,7 @@ function renderCurrentView(){
     bio:viewAdvisorBio,   // ADVBIO-20261006
     splits:viewSplits,automations:viewAutomations,users:viewUsers,leaderboard:viewLeaderboard,
     manageStages:viewManageStages,officeManagers:viewOfficeManagers,approvedUsers:viewApprovedUsers,officeOverview:viewOfficeOverview,
-    eos:()=>viewEOS(window._eosSub||'rocks'),comps:viewComps,drive:viewDrive,documents:viewDocuments,hr:viewHR,crm:viewCRM,leads:viewLeads,inbox:viewSmartInbox,buyers:viewBuyers,videoProposals:viewVideoProposals,earthnotes:viewEarthNotes,valuation:viewValuation,activityLog:viewActivityLog,tabUsage:viewTabUsage,merch:viewMerch,agreements:viewAgreements,monthlyReports:viewMonthlyReports,marketReports:viewMarketReports,landListingReport:viewLandListingReport,buyerMatch:viewBuyerMatch,prospecting:viewProspecting,eshReport:viewEshReport};   // LLR-20261116
+    eos:()=>viewEOS(window._eosSub||'rocks'),comps:viewComps,drive:viewDrive,documents:viewDocuments,hr:viewHR,crm:viewCRM,leads:viewLeads,inbox:viewSmartInbox,buyers:viewBuyers,videoProposals:viewVideoProposals,earthnotes:viewEarthNotes,valuation:viewValuation,activityLog:viewActivityLog,tabUsage:viewTabUsage,merch:viewMerch,pitchDeck:viewPitchDeck,agreements:viewAgreements,monthlyReports:viewMonthlyReports,marketReports:viewMarketReports,landListingReport:viewLandListingReport,buyerMatch:viewBuyerMatch,prospecting:viewProspecting,eshReport:viewEshReport};   // LLR-20261116
   try {
     (map[currentView]||viewBoard)();
   } catch(e) {
@@ -48739,7 +49339,7 @@ async function createLead(data, runAgent){
 // ── TABGATE-20261130 — Leads + Buyers hidden from every user's nav (code + data untouched) ──
 // mode per tab: 'owner' (Ryan only) | 'admins' | 'all' (back to the tab's normal advisor/admin/manager flags)
 const TG_OWNER_EMAILS=['ryan@thedirtdog.com'];
-const TG_LABELS={leads:'🎯 Leads',buyers:'🏡 Buyers',merch:'🛍️ Merch'};   // MERCH-20261202 (+ merch)
+const TG_LABELS={leads:'🎯 Leads',buyers:'🏡 Buyers',pitchDeck:'🎤 Pitch Deck',merch:'🛍️ Merch'};   // PITCHDECK-20261203 (+ pitchDeck)   // MERCH-20261202 (+ merch)
 function _tgMode(id){ const g=APP_CONFIG.tabGate||{}; return g[id]||'owner'; }
 function _tgIsOwner(){ return !!(currentUser && TG_OWNER_EMAILS.includes(String(currentUser.email||'').toLowerCase())); }
 // null = not gated / mode 'all' (fall through to normal flags); true/false = decided here
@@ -48759,7 +49359,7 @@ window._tgAccess=function(id){
   const opt=(v,t,d)=>`<label style="display:flex;gap:.6rem;align-items:flex-start;cursor:pointer;padding:.6rem 0;border-bottom:1px solid #f1f5f9"><input type="radio" name="tg-acc" value="${v}" ${a===v?'checked':''} style="margin-top:.2rem;width:18px;height:18px;accent-color:#0d9488"><span><b class="text-gray-800">${t}</b><br><span class="text-xs text-gray-500">${d}</span></span></label>`;
   ov.innerHTML=`<div role="dialog" aria-modal="true" aria-label="Who can see ${TG_LABELS[id]}" class="bg-white rounded-xl shadow-xl" style="width:min(460px,100%);padding:1.1rem 1.25rem">
     <div style="display:flex;align-items:center;margin-bottom:.4rem"><h2 class="text-gray-800" style="font-size:1rem;font-weight:700">Who can see ${TG_LABELS[id]}?</h2><button type="button" aria-label="Close" style="margin-left:auto;background:none;border:none;font-size:1.1rem;cursor:pointer" class="text-gray-500" onclick="document.getElementById('tg-acc-ov').remove()">✕</button></div>
-    ${opt('owner','Only me','Hidden from everyone else’s menu. Nothing is deleted.')}${opt('admins','Admins','Admins see the tab; advisors, office managers and staff don’t.')}${id==='merch'?opt('all','Everyone','Every Terra user — advisors, office managers, staff and admins.'):opt('all','Everyone it used to show for','Advisors, admins and office managers, as before.')}
+    ${opt('owner','Only me','Hidden from everyone else’s menu. Nothing is deleted.')}${opt('admins','Admins','Admins see the tab; advisors, office managers and staff don’t.')}${id==='pitchDeck'?opt('all','Everyone','Advisors, office managers, staff and admins.'):id==='merch'?opt('all','Everyone','Every Terra user — advisors, office managers, staff and admins.'):opt('all','Everyone it used to show for','Advisors, admins and office managers, as before.')}
     <div style="display:flex;gap:.5rem;margin-top:.9rem"><button type="button" class="text-sm border border-gray-300 rounded-lg px-3 py-1.5 bg-white text-gray-700" onclick="document.getElementById('tg-acc-ov').remove()">Cancel</button><button type="button" class="text-sm rounded-lg px-4 py-1.5 font-semibold" style="margin-left:auto;background:#0d9488;color:#fff;border:none" onclick="window._tgAccessSave('${id}',this)">Save</button></div></div>`;
   ov.addEventListener('click',e=>{ if(e.target===ov) ov.remove(); });
   ov.addEventListener('keydown',e=>{ if(e.key==='Escape') ov.remove(); });
