@@ -14997,7 +14997,10 @@ window.viewMerch = viewMerch;
    never below the file's figure, in case this browser can't read every deal).
    PITCHVAL-20261204 (Ryan): page 4 is custom to the valuation — the builder takes the suggested value from the BOV (this deck only,
    never saved); it prints as the informed value, half of it as the 90-day price and 1.5x as the 3-4 year price. Price and timing
-   are ONE bar now (price above, timing below, 90 days on the left) with a dot you drag in the deck window. */
+   are ONE bar now (price above, timing below, 90 days on the left) with a dot you drag in the deck window.
+   PITCHPDF-20261204 (Ryan): Safari printed the deck on Letter paper with a white band and could drop the backgrounds, so 🖨 Save as PDF
+   no longer opens the print dialog — it builds the PDF file in the deck window (html2canvas + jsPDF from cdnjs) and downloads it,
+   the same in every browser. The @page / @media print rules stay, so Cmd/Ctrl+P still prints. Source: pitch_patch/pdf_client.part.js. */
 const PD_A = 'pitch/assets/';
 const PD_REPORT_URL = 'https://www.thedirtdog.com/eshenbaugh-report/';
 const PD_REPORT_SHOWN = 'www.thedirtdog.com/eshenbaugh-report';
@@ -15232,7 +15235,7 @@ function _pdDeckHtml(M){
 <style>${_PD_CSS.replace('${PAPER}', A('paper.jpg'))}</style></head><body>
 <div class="bar" id="bar"><b>🎤 Pitch Deck</b><span>${e(adv.name)} · ${P.length} pages · built ${e(M.built)}</span><span class="grow"></span>
   <label><input type="checkbox" id="bEdit"> ✏️ Edit text</label><button type="button" id="bPresent">▶ Present</button><button type="button" id="bPrint" class="go">🖨 Save as PDF</button></div>
-<div class="hint" id="hint">Save as PDF: choose <b>Save as PDF</b> as the printer. The page size (16:9), margins and backgrounds are already set. ✏️ Edit text lets you click any wording to change it for this copy only. On page 4, drag the red dot — price and timing move together (double-click puts it back).</div>
+<div class="hint" id="hint">🖨 Save as PDF builds the PDF file and puts it in your Downloads folder — the same in every browser, nothing to set. ✏️ Edit text lets you click any wording to change it for this copy only. On page 4, drag the red dot — price and timing move together (double-click puts it back).</div>
 <div class="deck" id="deck">${body}</div>
 <script>(${_pdDeckClient.toString()})();<\/script></body></html>`;
 }
@@ -15252,7 +15255,65 @@ function _pdDeckClient(){
   function show(i){ cur=Math.max(0, Math.min(slides.length-1, i)); slides.forEach(function(s,k){ s.classList.toggle('on', k===cur); }); }
   function present(on){ document.body.classList.toggle('present', on); if(on){ show(cur); try{ document.documentElement.requestFullscreen && document.documentElement.requestFullscreen(); }catch(e){} } else { try{ document.fullscreenElement && document.exitFullscreen(); }catch(e){} } fit(); }
   document.getElementById('bPresent').addEventListener('click', function(){ present(true); });
-  document.getElementById('bPrint').addEventListener('click', function(){ window.print(); });
+  // PITCHPDF-20261204 — 🖨 Save as PDF builds the real PDF file in the browser (one 16:9 page per slide, 13.33 x 7.5 in) and downloads it — no print dialog, so Safari
+  // (which ignores @page size and can drop backgrounds) gives the same file as Chrome. Each slide is drawn with html2canvas at 2x and placed on a jsPDF page.
+  // Before drawing: photos are read as data (cropped as on screen), and the chart / map / arrows are turned into pictures with their fonts. If a library cannot load, the print dialog is offered.
+  var savePdf=(function(){
+    var btn=document.getElementById('bPrint'), hint=document.getElementById('hint');
+    var H2C='https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js', JSP='https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js', busy=false;
+    var BOXP=['position','left','top','right','bottom','marginTop','marginRight','marginBottom','marginLeft','borderTopLeftRadius','borderTopRightRadius','borderBottomLeftRadius','borderBottomRightRadius','boxShadow','opacity','zIndex','flex','alignSelf','verticalAlign'];
+    var SVGP=['fill','fill-opacity','fill-rule','stroke','stroke-width','stroke-opacity','stroke-linejoin','stroke-linecap','stroke-dasharray','opacity','font-family','font-size','font-weight','font-style','letter-spacing','text-anchor','dominant-baseline','paint-order','display','visibility','marker-start','marker-mid','marker-end','shape-rendering'];
+    function loadJs(src){ return new Promise(function(ok,bad){ var s=document.createElement('script'); s.src=src; s.onload=function(){ ok(); }; s.onerror=function(){ bad(new Error('could not load '+src.split('/').pop())); }; document.head.appendChild(s); }); }
+    function blobData(b){ return new Promise(function(ok,bad){ var f=new FileReader(); f.onload=function(){ ok(f.result); }; f.onerror=function(){ bad(new Error('read')); }; f.readAsDataURL(b); }); }
+    function dataUrl(url){ return fetch(url,{mode:'cors'}).then(function(r){ if(!r.ok) throw new Error('http '+r.status); return r.blob(); }).then(blobData); }
+    function loadImg(src){ return new Promise(function(ok,bad){ var im=new Image(); im.onload=function(){ ok(im); }; im.onerror=function(){ bad(new Error('image')); }; im.src=src; }); }
+    function wait(ms){ return new Promise(function(ok){ setTimeout(ok, ms); }); }
+    function say(html){ if(hint) hint.innerHTML=html; }
+    // the deck's web fonts as data: URLs, so the charts' own lettering keeps Lato / Baskerville when a drawing is turned into a picture
+    function fontCss(){ var link=document.querySelector('link[href*="fonts.googleapis.com/css"]'), fams={}; [].slice.call(document.querySelectorAll('.slide svg text')).forEach(function(t){ fams[String(getComputedStyle(t).fontFamily).split(',')[0].replace(/["']/g,'').trim()]=1; });
+      if(!link || !Object.keys(fams).length) return Promise.resolve('');
+      return fetch(link.href).then(function(r){ if(!r.ok) throw new Error('fonts'); return r.text(); }).then(function(css){
+        var faces=(css.match(/@font-face\s*{[^}]*}/g)||[]).filter(function(f){ var m=f.match(/font-family:\s*['"]?([^;'"]+)/), u=f.match(/unicode-range:\s*([^;]+)/); return m && fams[m[1].trim()] && (!u || /U\+0000-00FF/i.test(u[1])); });
+        return Promise.all(faces.map(function(f){ var u=(f.match(/url\(([^)]+)\)/)||[])[1]; if(!u) return ''; return dataUrl(u.replace(/["']/g,'')).then(function(d){ return f.replace(/url\([^)]+\)/, 'url('+d+')'); }, function(){ return ''; }); })).then(function(a){ return a.join(''); }); }).catch(function(){ return ''; }); }
+    // html2canvas mis-scales inline drawings (chart, map, arrows): each one is drawn to a picture first, at its size on the page, with its page styles written in
+    function svgPng(svg, fcss){ var r=svg.getBoundingClientRect(), w=Math.round(r.width*100)/100, h=Math.round(r.height*100)/100; if(!(w>0 && h>0)) return Promise.resolve(null);
+      var cp=svg.cloneNode(true), a=[svg].concat([].slice.call(svg.querySelectorAll('*'))), b=[cp].concat([].slice.call(cp.querySelectorAll('*')));
+      a.forEach(function(el,k){ var tag=el.tagName.toLowerCase(); if(k && /^(defs|lineargradient|radialgradient|pattern|stop|marker|clippath|mask|title|desc|style)$/.test(tag) && tag!=='stop') return; var cs=getComputedStyle(el), st='';
+        (tag==='stop' ? ['stop-color','stop-opacity'] : SVGP).forEach(function(p){ var v=cs.getPropertyValue(p); if(v) st+=p+':'+v+';'; }); if(k) b[k].setAttribute('style', st+(b[k].getAttribute('style')||'')); });
+      cp.setAttribute('xmlns','http://www.w3.org/2000/svg'); cp.setAttribute('width', w); cp.setAttribute('height', h); cp.removeAttribute('class'); cp.setAttribute('style','overflow:'+getComputedStyle(svg).overflow);
+      if(fcss && cp.querySelector('text')){ var s=document.createElementNS('http://www.w3.org/2000/svg','style'); s.textContent=fcss; cp.insertBefore(s, cp.firstChild); }
+      var src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(new XMLSerializer().serializeToString(cp)), hasFont=!!(fcss && cp.querySelector('text'));
+      return loadImg(src).then(function(im){ return hasFont ? wait(120).then(function(){ return loadImg(src); }) : im; }).then(function(im){ var c=document.createElement('canvas'); c.width=Math.ceil(w*3); c.height=Math.ceil(h*3); c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); return {w:w, h:h, data:c.toDataURL('image/png')}; }).catch(function(){ return null; }); }
+    function hatch(){ var c=document.createElement('canvas'); c.width=c.height=64; var x=c.getContext('2d'); x.fillStyle='#e31f24'; x.fillRect(0,0,64,64); x.strokeStyle='#7c0a0d'; x.lineWidth=5.2; for(var k=-64;k<128;k+=11.2*1.414){ x.beginPath(); x.moveTo(k,64); x.lineTo(k+64,0); x.stroke(); } return c.toDataURL('image/png'); }
+    function box(doc, el, cs, w, h, url, size, pos){ var bx=doc.createElement('div'), st=bx.style; BOXP.forEach(function(k){ st[k]=cs[k]; });
+      st.width=w+'px'; st.height=h+'px'; st.display=(cs.display==='inline' || cs.display==='inline-block') ? 'inline-block' : 'block'; st.boxSizing='border-box'; st.flex='none'; st.padding='0'; st.border='0';
+      st.backgroundImage='url("'+url+'")'; st.backgroundSize=size; st.backgroundPosition=pos||'50% 50%'; st.backgroundRepeat='no-repeat'; el.parentNode.replaceChild(bx, el); }
+    function fixClone(doc, root, pics, svgs){ var win=doc.defaultView;
+      [].slice.call(root.querySelectorAll('img')).forEach(function(im){ var src=im.getAttribute('src')||'', cs=win.getComputedStyle(im); if(cs.visibility==='hidden' || cs.display==='none' || !im.offsetWidth) return;
+        var fit=cs.objectFit; box(doc, im, cs, im.offsetWidth, im.offsetHeight, pics[src]||src, (fit==='cover' || fit==='contain') ? fit : '100% 100%', cs.objectPosition); });
+      [].slice.call(root.querySelectorAll('svg[data-pdfi]')).forEach(function(sv){ var p=svgs[sv.getAttribute('data-pdfi')]; if(p) box(doc, sv, win.getComputedStyle(sv), p.w, p.h, p.data, '100% 100%'); });
+      [].slice.call(root.querySelectorAll('.mp-leg .c-s')).forEach(function(el){ el.style.background='url("'+hatch()+'") 0 0 / 32px 32px'; });
+    }
+    return function(){ if(busy) return Promise.resolve(); busy=true; var label=btn.textContent, z=deck.style.zoom, missed=0, t0=Date.now(), all=[].slice.call(document.querySelectorAll('.slide svg'));
+      btn.disabled=true; btn.textContent='Building PDF…'; say('Building the PDF — this takes a few seconds. Keep this window open.'); document.body.classList.add('pdfing'); deck.style.zoom=1;
+      return Promise.resolve().then(function(){ return window.html2canvas ? 0 : loadJs(H2C); }).then(function(){ return (window.jspdf && window.jspdf.jsPDF) ? 0 : loadJs(JSP); })
+        .then(function(){ return (document.fonts && document.fonts.ready) || 0; })
+        .then(function(){ var pics={}, svgs={}, srcs=[]; [].slice.call(document.querySelectorAll('.slide img')).forEach(function(im){ var s=im.getAttribute('src')||''; if(s && s.indexOf('data:')!==0 && srcs.indexOf(s)<0 && im.style.visibility!=='hidden') srcs.push(s); });
+          return Promise.all(srcs.map(function(s){ return dataUrl(s).then(function(d){ pics[s]=d; }, function(){ missed++; }); }))
+            .then(fontCss).then(function(fcss){ return Promise.all(all.map(function(sv,k){ sv.setAttribute('data-pdfi', k); return svgPng(sv, fcss).then(function(p){ if(p) svgs[k]=p; }); })); })
+            .then(function(){ return {pics:pics, svgs:svgs}; }); })
+        .then(function(R){ var pdf=new window.jspdf.jsPDF({orientation:'landscape', unit:'pt', format:[960,540], compress:true}), i=0;
+          function next(){ if(i>=slides.length) return pdf; btn.textContent='Building PDF… '+(i+1)+' / '+slides.length;
+            return window.html2canvas(slides[i], {scale:2, useCORS:true, backgroundColor:'#ffffff', logging:false, width:1280, height:720, windowWidth:1400, onclone:function(doc, el){ fixClone(doc, el, R.pics, R.svgs); }})
+              .then(function(cv){ if(i) pdf.addPage([960,540],'landscape'); pdf.addImage(cv.toDataURL('image/jpeg', .9), 'JPEG', 0, 0, 960, 540, undefined, 'FAST'); i++; return next(); }); }
+          return next(); })
+        .then(function(pdf){ var name=(document.title||'Pitch Deck').replace(/[^\w\s.-]+/g,' ').replace(/\s+/g,' ').trim()+'.pdf'; pdf.save(name);
+          say('✅ PDF saved to your Downloads folder as <b>'+name.replace(/</g,'&lt;')+'</b>.'+(missed ? ' ⚠️ '+missed+' photo'+(missed>1?'s':'')+' could not be read and may be missing — check the PDF.' : '')); window._pdPdfLast={ms:Date.now()-t0, missed:missed, name:name}; })
+        .catch(function(e){ console.error('[pitchdeck] pdf', e); say('⚠️ The PDF could not be built here ('+String((e && e.message) || e).replace(/</g,'&lt;')+'). <button type="button" id="bPrint2">Open the print dialog instead</button>'); var b2=document.getElementById('bPrint2'); if(b2) b2.addEventListener('click', function(){ window.print(); }); })
+        .then(function(){ all.forEach(function(sv){ sv.removeAttribute('data-pdfi'); }); document.body.classList.remove('pdfing'); deck.style.zoom=z; btn.disabled=false; btn.textContent=label; busy=false; });
+    };
+  })();
+  document.getElementById('bPrint').addEventListener('click', function(){ savePdf(); });
   document.getElementById('bEdit').addEventListener('change', function(ev){ var on=ev.target.checked; slides.forEach(function(s){ s.contentEditable=on?'true':'false'; s.spellcheck=on; }); document.body.classList.toggle('editing', on); });
   document.addEventListener('keydown', function(ev){ if(!document.body.classList.contains('present')) return;
     if(ev.key==='ArrowRight'||ev.key==='PageDown'||ev.key===' '){ ev.preventDefault(); show(cur+1); } else if(ev.key==='ArrowLeft'||ev.key==='PageUp'){ ev.preventDefault(); show(cur-1); } else if(ev.key==='Escape'){ present(false); } });
@@ -15291,7 +15352,7 @@ const _PD_CSS = `
 .slide{position:relative;width:1280px;height:720px;overflow:hidden;margin:0 0 18px;background:#f8f7f5 url(${'${PAPER}'}) center/cover;box-shadow:0 6px 24px rgba(0,0,0,.35);-webkit-print-color-adjust:exact;print-color-adjust:exact}
 .slide::before{content:'';position:absolute;inset:0;background:linear-gradient(rgba(248,247,245,.9),rgba(248,247,245,.9));pointer-events:none}
 .slide>*{position:absolute}.slide.dark{background:#222;color:#fff}.slide.dark::before{display:none}
-body.editing .slide{outline:3px dashed #0d9488;outline-offset:2px;cursor:text}
+body.editing .slide{outline:3px dashed #0d9488;outline-offset:2px;cursor:text}body.pdfing .slide{outline:0!important}body.pdfing,body.pdfing .bar button{cursor:progress}.bar button:disabled{opacity:.75}.hint button{font:inherit;padding:4px 10px;border-radius:6px;border:1px solid #888;background:#fff;cursor:pointer;min-height:32px}
 .lg{right:42px;top:30px;width:98px}.ft{left:50px;bottom:40px;font-size:10.5px;letter-spacing:.14em;color:#9a9895}.dark .ft{color:#7d7d7d}
 .pg{right:51px;bottom:33px;width:96px;height:27px;border-radius:14px;background:#e4e2de;font-size:10.5px;font-weight:900;letter-spacing:.3em;display:flex;align-items:center;justify-content:center;padding-left:4px}.dark .pg{background:#383838;color:#fff}
 .bgimg{inset:0;width:100%;height:100%;object-fit:cover}.kick{color:#ee2a24;font-weight:900;letter-spacing:.24em;font-size:21px;text-transform:uppercase}
@@ -58718,7 +58779,7 @@ async function _mwFileReview(r, dealId, note){
     gmailDate:r.emailDate||'', gmailFrom:r.direction==='out'?r.mailbox:(r.counterpartyEmail||''), counterpartyName:r.counterpartyName||'', counterpartyCompany:r.counterpartyCompany||'', counterpartyEmail:r.counterpartyEmail||'', mailbox:r.mailbox||'',   /* MRCLEAN-20261117 */
     createdBy:currentUser?.uid||'', createdByName:currentUser?.name||currentUser?.displayName||'', reviewedFrom:r.id, createdAt:r.emailDate||Date.now(),
     ...(note?{advisorNote:String(note).slice(0,1000)}:{}),
-    ...((!prints||!_mwMarketing.includes(cat))?{reportHidden:true,reportHiddenBy:'mailwatch'}:{}) };   // proposal / buyer-rep / transaction mail stays off the owner report unless an advisor shows it
+    ...((!prints||/commission|net (to|proceeds)|referral fee|co-?brok/i.test(String(r.summary||'')+' '+String(r.subject||'')))?{reportHidden:true,reportHiddenBy:'mailwatch'}:{}) };   // MRPRINTALL-20261204 (Ryan): on a card that gets an owner report every filed email prints, whatever its category — only commission / fee mail stays off; cards with no report unchanged
   await setDoc(doc(_fbDb,'deals',dealId,'activities','mw_'+String(r.id).replace(/^mw_/,'')),act);
   if(cat==='offer'&&side==='seller'){
     const cur=Array.isArray(deal.lois)?deal.lois.slice():[]; const o=r.offer||{};
