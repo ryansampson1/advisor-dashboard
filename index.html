@@ -14988,6 +14988,11 @@ window.viewMerch = viewMerch;
    PITCHFIX-20261203 (Ryan, same day): contents-page card grows to hold the e-mail (photo gives way before the card leaves the
    page); designations sit beside the name ("Ryan Sampson, ALC, CCIM") on the contents + team pages, one line, sized to fit;
    page 6 chart = sales volume by year (bars) + cumulative since 1992 (line).
+   PITCHPICK-20261210 (Ryan): "add a drop down of all the closed deals so advisor can select the ones they want in the highlighted
+   transactions. We should be able to select them or add new." → each of the 4 page-9 slots has a Closed deal drop-down: Automatic
+   (Terra picks, as before) · ＋ Add new (blank slot to type in) · every closed ELC sale (the advisor's own first, then the rest of
+   the company, largest first; DO NOT MARKET, leases and unpriced cards left out). A chosen deal is saved by its card id and read
+   live from the card each time the deck is built; typing over it turns it into a hand-typed slot. Automatic slots skip chosen deals.
    PITCHCHART-20261203 (Ryan): yearly figures from his ELC_Sales_by_Year_1992-2026.xlsx (1993–2026 YTD late Sept, $M); the current year
    takes the larger of that figure and Terra's closed sales for the year, later years come from Terra alone, so the chart keeps
    itself current. The cumulative line is drawn from these recorded years and labelled with the Total tile (the file is known to
@@ -15076,15 +15081,23 @@ function _pdPickSales(deals, uid, office, now, H){
   return out;
 }
 // 4 printed slots = a hand-typed slot where there is one, else the next automatic sale.
-function _pdSlots(auto, manual){
-  const A=(auto||[]).slice(), out=[];
-  for(let i=0;i<4;i++){ const m=(manual||[])[i]; if(m && m.manual){ out.push({price:_pdNum(m.price), title:String(m.title||''), acres:String(m.acres||''), desc:String(m.desc||''), photo:String(m.photo||''), src:'manual', manual:true}); } else out.push(null); }
+// PITCHPICK-20261210 — a slot can also be a closed deal chosen from the drop-down ({pick:true, dealId}); resolve(id) reads that card now.
+function _pdSlots(auto, manual, resolve){
+  const out=[], picked=new Set();
+  for(let i=0;i<4;i++){ const m=(manual||[])[i];
+    if(m && m.manual){ out.push({price:_pdNum(m.price), title:String(m.title||''), acres:String(m.acres||''), desc:String(m.desc||''), photo:String(m.photo||''), src:'manual', manual:true}); }
+    else if(m && m.pick && m.dealId){ const id=String(m.dealId), d=(typeof resolve==='function') ? resolve(id) : null; picked.add(id);
+      out.push(d ? {...d, dealId:id, src:'pick', pick:true} : {price:0, title:'', acres:'', desc:'', photo:'', dealId:id, src:'gone', pick:true}); }
+    else out.push(null); }
+  const A=(auto||[]).filter(a => !(a && a.dealId && picked.has(String(a.dealId))));
   for(let i=0;i<4;i++){ if(!out[i]) out[i]=A.shift()||{price:0, title:'', acres:'', desc:'', photo:'', src:'empty'}; }
   return out;
 }
 function _pdSrcLabel(src, name, office){
   const first=String(name||'').split(' ')[0]||'Advisor', old=/^older-/.test(src), s=String(src||'').replace(/^older-/,'');
   if(s==='manual') return '✏️ Typed by hand';
+  if(s==='pick') return '📌 Chosen from closed deals';
+  if(s==='gone') return '⚠️ That closed deal is no longer on Terra — choose another';
   if(s==='own') return '🏆 '+first+'’s sale · automatic';
   if(s==='office') return '🏢 '+office+' office sale'+(old?'':' · last 24 months');
   if(s.startsWith('near:')) return '🏢 '+s.slice(5)+' office sale'+(old?'':' · last 24 months');
@@ -15481,24 +15494,35 @@ function _pdDealSlot(d){
   const use=String(d.buyerUse||'').trim();
   let photo=''; try{ photo=(typeof _llrPhoto==='function') ? _llrPhoto(d) : (d.primaryPhotoUrl||''); }catch(e){}
   let acres=''; try{ acres=(typeof _llrAcres==='function') ? _llrAcres(d) : String(d.acreage||''); }catch(e){}
-  return { dealId:d.id, price:(typeof _elcSalePrice==='function') ? _elcSalePrice(d) : _pdNum(d.purchasePrice||d.contractPrice), title:name+(county && !new RegExp(county,'i').test(name) ? ' - '+county+' County' : (county && !/county/i.test(name) ? ' County' : '')),
+  return { dealId:d.id, price:(typeof _elcSalePrice==='function') ? _elcSalePrice(d) : _pdNum(d.purchasePrice||d.contractPrice), title:name+(county && !new RegExp(county,'i').test(name) ? ' - '+county+' County' : (county && !/county/i.test(name) && new RegExp('(^|\\W)'+county.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'\\s*$','i').test(name) ? ' County' : '')   /* PITCHPICK-20261210: only a name that ENDS with the county ("…Pasco") gets " County"; "Pasco Town Center" no longer becomes "Pasco Town Center County" */),
     acres:String(acres||''), desc:[when ? 'Sold '+when : 'Sold', use ? 'buyer’s planned use: '+use : ''].filter(Boolean).join(' — '), photo:_pdUrlOk(photo) ? photo : '' };
 }
-function _pdAutoSales(uid){
+function _pdH(uid){
   const b=_pdBio(uid), em=String(b.email||'').toLowerCase();
-  const H={ isWon:d => { const s=(typeof STAGE_ALIAS!=='undefined' && STAGE_ALIAS[d.stage]) || d.stage || ''; return (typeof isWonStage==='function') ? isWonStage(s) : /closed won|^sold$/i.test(s); },
+  return { isWon:d => { const s=(typeof STAGE_ALIAS!=='undefined' && STAGE_ALIAS[d.stage]) || d.stage || ''; return (typeof isWonStage==='function') ? isWonStage(s) : /closed won|^sold$/i.test(s); },
     price:d => (typeof _elcSalePrice==='function') ? _elcSalePrice(d) : _pdNum(d.purchasePrice||d.contractPrice), ts:d => (typeof _elcSoldTs==='function') ? (_elcSoldTs(d)||0) : 0,
     offices:d => { try{ return _llrDealOffices(d); }catch(e){ return new Set(); } },
     has:(d,u) => d.advisorUid===u || d.coAdvisorUid===u || (d.coAdvisorUids||[]).includes(u) || (d.coAdvisors||[]).some(c => c && (c.uid===u || (em && String(c.email||'').toLowerCase()===em))) || (em && String(d.advisorEmail||'').toLowerCase()===em),
     slot:_pdDealSlot };
-  return _pdPickSales(_pdDeals(), uid, _pdOfficeName(b.office||b.location), Date.now(), H);
 }
+function _pdAutoSales(uid){ const b=_pdBio(uid); return _pdPickSales(_pdDeals(), uid, _pdOfficeName(b.office||b.location), Date.now(), _pdH(uid)); }
+// PITCHPICK-20261210 — a chosen deal is read from its card every time (null when the card is gone or no longer a priced, closed, marketable sale)
+function _pdResolveDeal(id){ const d=_pdDeals().find(x => x && String(x.id)===String(id)); return (d && _pdClosedOk(d, _pdH(''))) ? _pdDealSlot(d) : null; }
+function _pdClosedOk(d, H){ return !!(d && H.isWon(d) && !d.doNotMarket && d.dealType!=='lease' && H.price(d)>0); }
+// Every closed sale for the drop-down: {own:[…], other:[…]}, each largest first → {id, label}
+function _pdClosedList(uid){
+  const H=_pdH(uid), all=_pdDeals().filter(d => _pdClosedOk(d, H)).sort((a,b) => H.price(b)-H.price(a) || H.ts(b)-H.ts(a));
+  const lab=d => { const s=_pdDealSlot(d), ts=H.ts(d); return [s.title||'Property', _pdShort(s.price), ts ? new Date(ts).toLocaleDateString('en-US',{month:'short', year:'numeric'}) : ''].filter(Boolean).join(' · '); };
+  const own=[], other=[]; all.forEach(d => (H.has(d, uid) ? own : other).push({id:String(d.id), label:lab(d)}));
+  return {own, other};
+}
+function _pdCurSlots(uid){ return _pdSlots(_pdAutoSales(uid), _pdDraft(uid).sales, _pdResolveDeal); }
 // Terra's closed sales volume for a calendar year, $M (every won, non-lease card with a sale price; same close date the 🏆 Leaderboard uses).
 function _pdYearVolM(year){ let t=0; try{ _pdDeals().forEach(d => { if(!d || d.dealType==='lease') return; const s=(typeof STAGE_ALIAS!=='undefined' && STAGE_ALIAS[d.stage]) || d.stage || '';
     if(!((typeof isWonStage==='function') ? isWonStage(s) : /closed won|^sold$/i.test(s))) return; const ts=(typeof _elcSoldTs==='function') ? _elcSoldTs(d) : 0; if(!ts || new Date(ts).getFullYear()!==year) return;
     t+=(typeof _elcSalePrice==='function') ? _elcSalePrice(d) : _pdNum(d.purchasePrice||d.contractPrice); }); }catch(e){} return Math.round(t/1e5)/10; }
 function _pdBlankDraft(){ return { sales:[null,null,null,null], letterOffice:'', showLeader:true }; }
-function _pdDraft(uid){ const st=window._pdState; if(!st.draft[uid]){ const s=st.saved[uid]||{}; st.draft[uid]={ sales:[0,1,2,3].map(i => { const m=(s.sales||[])[i]; return (m && m.manual) ? {...m} : null; }), letterOffice:PD_OFFICES.includes(s.letterOffice) ? s.letterOffice : '', showLeader:s.showLeader!==false }; } return st.draft[uid]; }
+function _pdDraft(uid){ const st=window._pdState; if(!st.draft[uid]){ const s=st.saved[uid]||{}; st.draft[uid]={ sales:[0,1,2,3].map(i => { const m=(s.sales||[])[i]; return (m && m.manual) ? {...m} : (m && m.pick && m.dealId) ? {pick:true, dealId:String(m.dealId)} : null; }), letterOffice:PD_OFFICES.includes(s.letterOffice) ? s.letterOffice : '', showLeader:s.showLeader!==false }; } return st.draft[uid]; }
 function _pdModel(uid){
   const cfg=_pdCfg(), b=_pdBio(uid), adv=_pdPerson(b), dr=_pdDraft(uid), office=dr.letterOffice||adv.office, lt=cfg.letters[office]||cfg.letters.Tampa;
   const sb=_pdBio(lt.signer), signer=_pdPerson(sb);
@@ -15507,7 +15531,7 @@ function _pdModel(uid){
   const leader=(dr.showLeader && signer.email && signer.email.toLowerCase()!==String(adv.email||'').toLowerCase()) ? signer : null;
   let base=PD_A; try{ base=new URL(PD_A, location.href).href; }catch(e){}
   return { advisor:adv, letter:{ heading:lt.heading, paras:_pdParas(lt.body), closing:lt.closing||'With gratitude,', name:signer.name||lt.signer, photo:signer.photo }, letterOffice:office,
-    stats:cfg.stats, chart:_pdChartRows(cfg, new Date().getFullYear(), _pdYearVolM), founded:cfg.founded, years:String(new Date().getFullYear()-cfg.founded), sales:_pdSlots(_pdAutoSales(uid), dr.sales), team, offices:cfg.offices, leader, assets:base, bov:_pdBov((window._pdState.bov||{})[uid]),
+    stats:cfg.stats, chart:_pdChartRows(cfg, new Date().getFullYear(), _pdYearVolM), founded:cfg.founded, years:String(new Date().getFullYear()-cfg.founded), sales:_pdSlots(_pdAutoSales(uid), dr.sales, _pdResolveDeal), team, offices:cfg.offices, leader, assets:base, bov:_pdBov((window._pdState.bov||{})[uid]),
     built:new Date().toLocaleDateString('en-US',{month:'short', day:'numeric', year:'numeric'}) };
 }
 /* ---- the tab ---- */
@@ -15569,14 +15593,22 @@ async function _pdLoad(uid){
   catch(e){ if(e && e.code==='permission-denied'){ st.local=true; try{ st.saved[uid]=JSON.parse(localStorage.getItem(_pdLocalKey(uid))||'{}')||{}; }catch(_){ st.saved[uid]={}; } } else { st.saved[uid]={}; st.err=(e && e.message) || String(e); } }
   st.loadedFor=uid; st.loading=false; delete st.draft[uid]; st.dirty=false;
 }
-function _pdSaleCard(i, s, name, office){
+function _pdPickOpts(list, sel, first){
+  const e=_pdEsc, o=a => `<option value="${e(a.id)}"${a.id===sel?' selected':''}>${e(a.label)}</option>`;
+  return (list.own.length ? `<optgroup label="${e(first)}’s closed deals">${list.own.map(o).join('')}</optgroup>` : '')+(list.other.length ? `<optgroup label="Other ELC closed deals">${list.other.map(o).join('')}</optgroup>` : '');
+}
+function _pdSaleCard(i, s, name, office, list){
+  const first=String(name||'').split(' ')[0]||'Advisor', sel=s.manual ? '__typed' : s.pick ? String(s.dealId||'') : '';
+  const pickSel=list ? `<label class="pd-lbl" for="pd-s${i}-pick" style="margin-top:0">Closed deal</label><select id="pd-s${i}-pick" class="pd-in" data-i="${i}" onchange="window._pdPickDeal(this)">
+      <option value=""${sel===''?' selected':''}>Automatic — Terra picks</option><option value="__new">＋ Add new — type it in</option>${s.manual ? `<option value="__typed" selected>✏️ Typed by hand</option>` : ''}
+      ${s.src==='gone' ? `<option value="${_pdEsc(sel)}" selected>⚠️ Deal no longer on Terra</option>` : ''}${_pdPickOpts(list, s.src==='gone' ? '' : sel, first)}</select>` : '';
   const e=_pdEsc, f=(k, lbl, val, extra) => `<label class="pd-lbl" for="pd-s${i}-${k}">${lbl}</label><input id="pd-s${i}-${k}" class="pd-in" data-i="${i}" data-k="${k}" value="${e(val)}" oninput="window._pdSet(this)" ${extra||''}>`;
-  return `<div class="pd-sale"><div class="pd-src" id="pd-src-${i}">${e(_pdSrcLabel(s.src, name, office))}</div>
+  return `<div class="pd-sale"><div class="pd-src" id="pd-src-${i}">${e(_pdSrcLabel(s.src, name, office))}</div>${pickSel}
     ${s.photo ? `<img class="pd-thumb" src="${e(s.photo)}" alt="Photo for transaction ${i+1}">` : `<div class="pd-thumb none">NO PHOTO — PRINTS A SOLD TILE</div>`}
     ${f('price','Sale price', s.price ? _pdMoney(s.price) : '', 'inputmode="numeric" placeholder="$0"')}${f('title','Title — property · county', s.title, 'maxlength="90" placeholder="e.g. Wesley Chapel Hospital Tract - Pasco County"')}${f('acres','Acres', s.acres, 'maxlength="16" placeholder="e.g. 22.41"')}
     <label class="pd-lbl" for="pd-s${i}-desc">Description (one or two lines)</label><textarea id="pd-s${i}-desc" class="pd-in" data-i="${i}" data-k="desc" maxlength="150" oninput="window._pdSet(this)" placeholder="e.g. Sold to be developed for 377 apartment units">${e(s.desc)}</textarea>
     <div class="pd-row" style="margin-top:.55rem"><label class="pd-btn pd-btn-sm" for="pd-s${i}-file">⬆ ${s.photo?'Change':'Add'} photo</label><input id="pd-s${i}-file" type="file" accept="image/*" data-i="${i}" onchange="window._pdPhoto(this)" style="position:absolute;width:1px;height:1px;opacity:0">
-      ${s.manual ? `<button type="button" class="pd-btn pd-btn-sm" onclick="window._pdAuto(${i})" title="Drop what was typed and let Terra pick this sale again">↺ Back to automatic</button>` : ''}</div></div>`;
+      ${(s.manual || s.pick) ? `<button type="button" class="pd-btn pd-btn-sm" onclick="window._pdAuto(${i})" title="Drop what was typed and let Terra pick this sale again">↺ Back to automatic</button>` : ''}</div></div>`;
 }
 function _pdCfgForm(){
   const e=_pdEsc, st=window._pdState, c=st.cfgDraft, L=_pdAdvisors().map(a => ({name:a.name, email:String(_pdBio(a.uid).email||'').toLowerCase()})).filter(a => a.email);
@@ -15608,8 +15640,8 @@ function _pdRender(){
       <div class="pd-form"><div><label for="pd-letter">Leadership letter (page 3)</label><select id="pd-letter" class="pd-in" data-k="letterOffice" onchange="window._pdOpt(this)"><option value="">Automatic — ${e(adv.office)} office (${e(_pdBio(cfg.letters[adv.office].signer).name||cfg.letters[adv.office].signer)})</option>${PD_OFFICES.map(o => `<option value="${o}"${dr.letterOffice===o?' selected':''}>${o} — ${e(_pdBio(cfg.letters[o].signer).name||cfg.letters[o].signer)}</option>`).join('')}</select></div>
         <div><span class="pd-lbl">Last page (page 15)</span><label class="pd-chk"><input type="checkbox" data-k="showLeader" ${dr.showLeader?'checked':''} onchange="window._pdOpt(this)"> Also print the letter’s signer next to ${e(adv.name.split(' ')[0]||'the advisor')}</label></div></div></div>
     <div class="pd-card"><h3>2 · Highlighted transactions (page 9)</h3>
-      <p class="pd-note">Terra picks ${e(adv.name.split(' ')[0]||'the advisor')}’s four largest closed sales by sale price${own<4 ? ` — ${own ? 'only '+own : 'none'} on Terra, so the rest are recent large sales from the ${e(adv.office)} office, then the nearest office` : ''}. Type over anything to change it; a typed sale stays until you press ↺ Back to automatic. DO NOT MARKET cards and leases are never used.</p>
-      <div class="pd-sales">${M.sales.map((s,i) => _pdSaleCard(i, s, adv.name, adv.office)).join('')}</div></div>
+      <p class="pd-note">Terra picks ${e(adv.name.split(' ')[0]||'the advisor')}’s four largest closed sales by sale price${own<4 ? ` — ${own ? 'only '+own : 'none'} on Terra, so the rest are recent large sales from the ${e(adv.office)} office, then the nearest office` : ''}. Use the <b>Closed deal</b> drop-down on any slot to choose a different closed sale (${e(adv.name.split(' ')[0]||'the advisor')}’s own are listed first, then the rest of ELC), or <b>＋ Add new</b> to type one in. Type over anything to change it; a chosen or typed sale stays until you press ↺ Back to automatic. DO NOT MARKET cards and leases are never used.</p>
+      <div class="pd-sales">${(() => { const list=_pdClosedList(uid); return M.sales.map((s,i) => _pdSaleCard(i, s, adv.name, adv.office, list)).join(''); })()}</div></div>
     <div class="pd-card"><h3>3 · Suggested value (page 4)</h3>
       <p class="pd-note">Type the value from the BOV for this property. Page 4 prints it as the informed value, half of it as the 90-day price and 1.5× as the 3-4 year price. Leave it blank for the generic example. It is for this deck only — it is not saved, so type it each time you build for a new property.</p>
       <div class="pd-form"><div><label for="pd-bov">Suggested value (BOV)</label><input id="pd-bov" class="pd-in" type="text" inputmode="decimal" autocomplete="off" placeholder="e.g. 2,000,000" value="${e((st.bov||{})[uid]||'')}" oninput="window._pdBovSet(this)" onchange="window._pdBovSet(this,true)"></div>
@@ -15635,13 +15667,28 @@ window._pdPick=function(uid){ const st=window._pdState; if(!_pdCanPick()) return
 // Typing in a slot makes that slot hand-typed, starting from what was showing.
 window._pdSet=function(el){
   const st=window._pdState, uid=st.uid, i=+el.dataset.i, k=el.dataset.k; if(!uid || !(i>=0 && i<4) || !['price','title','acres','desc'].includes(k)) return;
-  const dr=_pdDraft(uid); if(!dr.sales[i]){ const cur=_pdSlots(_pdAutoSales(uid), dr.sales)[i]||{}; dr.sales[i]={manual:true, price:cur.price||0, title:cur.title||'', acres:cur.acres||'', desc:cur.desc||'', photo:cur.photo||''}; }
+  const dr=_pdDraft(uid); if(!dr.sales[i] || !dr.sales[i].manual){ const cur=_pdCurSlots(uid)[i]||{}; dr.sales[i]={manual:true, price:cur.price||0, title:cur.title||'', acres:cur.acres||'', desc:cur.desc||'', photo:cur.photo||''}; _pdTypedSel(i); }
   dr.sales[i][k]=(k==='price') ? _pdNum(el.value) : String(el.value||'').slice(0,150);
   const s=document.getElementById('pd-src-'+i); if(s) s.textContent=_pdSrcLabel('manual'); _pdMarkDirty();
 };
 // PITCHVAL-20261204 — the BOV value is typed per deck and kept in _pdState only (never saved); on leaving the box a good amount is tidied to $2,000,000
 window._pdBovSet=function(el, tidy){ const st=window._pdState; if(!st.uid) return; st.bov=st.bov||{}; let raw=String(el.value||'').slice(0,24); const v=_pdBov(raw); if(tidy && v){ raw=_pdMoney(v); el.value=raw; }
   st.bov[st.uid]=raw; const o=document.getElementById('pd-bov-out'); if(o) o.textContent=_pdBovOut(raw); };
+// PITCHPICK-20261210 — the slot's drop-down now reads "Typed by hand" once someone types over a chosen / automatic sale
+function _pdTypedSel(i){ const el=document.getElementById('pd-s'+i+'-pick'); if(!el || el.value==='__typed') return; try{ let o=el.querySelector('option[value="__typed"]');
+  if(!o){ o=document.createElement('option'); o.value='__typed'; o.textContent='✏️ Typed by hand'; el.insertBefore(o, el.options[2]||null); } el.value='__typed'; }catch(e){} }
+// Closed deal drop-down: '' = automatic · __new = blank hand-typed slot · __typed = leave as is · anything else = that card's id
+window._pdPickDeal=function(el){
+  const st=window._pdState, uid=st.uid, i=+el.dataset.i, v=String(el.value||''); if(!uid || !(i>=0 && i<4) || v==='__typed') return;
+  const dr=_pdDraft(uid);
+  if(v==='') dr.sales[i]=null;
+  else if(v==='__new') dr.sales[i]={manual:true, price:0, title:'', acres:'', desc:'', photo:''};
+  else { if(!_pdDeals().some(d => d && String(d.id)===v)) return;
+    dr.sales.forEach((m,j) => { if(j!==i && m && m.pick && String(m.dealId)===v){ dr.sales[j]=null; showToast('That deal was already in slot '+(j+1)+' — moved it here; slot '+(j+1)+' is back to automatic','info'); } });
+    dr.sales[i]={pick:true, dealId:v}; }
+  st.dirty=true; _pdRender();
+  if(v==='__new') setTimeout(() => { const t=document.getElementById('pd-s'+i+'-title'); if(t) t.focus(); }, 0);
+};
 window._pdAuto=function(i){ const st=window._pdState; if(!st.uid) return; _pdDraft(st.uid).sales[i]=null; st.dirty=true; _pdRender(); };
 window._pdOpt=function(el){ const st=window._pdState; if(!st.uid) return; const dr=_pdDraft(st.uid);
   if(el.dataset.k==='letterOffice') dr.letterOffice=PD_OFFICES.includes(el.value) ? el.value : ''; else if(el.dataset.k==='showLeader') dr.showLeader=!!el.checked; _pdMarkDirty(); };
@@ -15651,13 +15698,13 @@ window._pdPhoto=async function(input){
   const lbl=document.querySelector('label[for="pd-s'+i+'-file"]'), done=(typeof elcBusy==='function') ? elcBusy(lbl,'Uploading…') : () => {};
   try{ const blob=(typeof _mrShrinkImage==='function') ? await _mrShrinkImage(file, 1400, .85) : file;
     const url=await _mrUploadBlob('dealPhotos/_market/pitch_'+uid+'_'+i+'_'+Date.now()+'.jpg', blob, 'image/jpeg');
-    const dr=_pdDraft(uid); if(!dr.sales[i]){ const cur=_pdSlots(_pdAutoSales(uid), dr.sales)[i]||{}; dr.sales[i]={manual:true, price:cur.price||0, title:cur.title||'', acres:cur.acres||'', desc:cur.desc||'', photo:''}; }
+    const dr=_pdDraft(uid); if(!dr.sales[i] || !dr.sales[i].manual){ const cur=_pdCurSlots(uid)[i]||{}; dr.sales[i]={manual:true, price:cur.price||0, title:cur.title||'', acres:cur.acres||'', desc:cur.desc||'', photo:''}; }
     dr.sales[i].photo=url; st.dirty=true; done(); showToast('Photo added','success'); if(currentView==='pitchDeck') _pdRender(); }
   catch(e){ done(); showToast('Could not upload the photo: '+((e && e.message)||e),'error'); }
 };
 async function _pdSaveDraft(uid){
   const st=window._pdState, dr=_pdDraft(uid), u=(typeof currentUser!=='undefined' && currentUser) || {};
-  const rec={ advisorUid:uid, sales:dr.sales.map(s => (s && s.manual) ? {manual:true, price:_pdNum(s.price), title:String(s.title||'').slice(0,90), acres:String(s.acres||'').slice(0,16), desc:String(s.desc||'').slice(0,150), photo:_pdUrlOk(s.photo) ? s.photo : ''} : null),
+  const rec={ advisorUid:uid, sales:dr.sales.map(s => (s && s.manual) ? {manual:true, price:_pdNum(s.price), title:String(s.title||'').slice(0,90), acres:String(s.acres||'').slice(0,16), desc:String(s.desc||'').slice(0,150), photo:_pdUrlOk(s.photo) ? s.photo : ''} : (s && s.pick && s.dealId) ? {pick:true, dealId:String(s.dealId).slice(0,128)} : null),
     letterOffice:dr.letterOffice||'', showLeader:dr.showLeader!==false, updatedAt:Date.now(), updatedBy:u.uid||'', updatedByName:u.name||u.email||'' };
   try{ const {doc,setDoc}=_fbFns; await setDoc(doc(_fbDb,'pitchDecks',uid), rec); st.local=false; }
   catch(e){ if(e && e.code==='permission-denied'){ st.local=true; try{ localStorage.setItem(_pdLocalKey(uid), JSON.stringify(rec)); }catch(_){} } else throw e; }
