@@ -19251,6 +19251,7 @@ function viewValuation(){
         <div id="val-ac-list" style="display:none;position:absolute;left:0;right:0;top:100%;z-index:999;background:#fff;border:1px solid #d1d5db;border-top:0;border-radius:0 0 8px 8px;box-shadow:0 4px 12px rgba(0,0,0,.1);max-height:220px;overflow-y:auto"></div>
       </div>
       <button onclick="_valRun()" id="val-run-btn" style="background:var(--brand-teal,#00B2A9);color:#fff;border:0;border-radius:9px;padding:.48rem 1.2rem;font-size:.88rem;font-weight:700;cursor:pointer;white-space:nowrap;flex:0 0 auto">🔍 Run Research</button>
+      <button type="button" onclick="window._valRunComps()" id="val-comps-btn" aria-label="Run Comps — find recorded land sales that match this parcel" title="Every recorded land sale that matches this parcel — ELC Comps tab + Florida DOR roll (MapWise on a click). Pick 3–4 for the 📝 Proposal.">📊 Run Comps</button><!-- SRCOMPS-20261210 -->
       <button type="button" onclick="window._srOpenSaved()" id="val-saved-btn" style="background:var(--surface,#fff);color:var(--text-1,#374151);border:1px solid var(--border,#d1d5db);border-radius:9px;padding:.48rem 1rem;font-size:.88rem;font-weight:600;cursor:pointer;white-space:nowrap;flex:0 0 auto" title="Every Site Research run, OM and proposal draft — reopen and keep editing">🗂 Saved</button><!-- SRSAVE-20261125 -->
       <button onclick="_valExportPDF()" id="val-pdf-btn" style="display:none;background:#fff;color:#374151;border:1px solid #d1d5db;border-radius:9px;padding:.48rem 1rem;font-size:.88rem;font-weight:600;cursor:pointer;white-space:nowrap;flex:0 0 auto" title="Export to PDF">📄 Export PDF</button>
       <button onclick="_valGenerateOM()" id="val-om-btn" style="display:none;background:#282A2D;color:#fff;border:0;border-radius:9px;padding:.48rem 1.1rem;font-size:.88rem;font-weight:700;cursor:pointer;white-space:nowrap;flex:0 0 auto" title="Generate Offering Memorandum">📋 Generate OM</button>
@@ -22466,7 +22467,9 @@ async function _valGenerateProposal(opts){
     if(!(opts && opts.saved) && saved && saved.draftId && window._draftNewestState) saved = await window._draftNewestState(saved.draftId, saved);   // SRSAVE-20261125: an autosave newer than the card copy wins
     // PROPCOMPS-20261203 — recorded land sales near the site (FDOR roll). New proposals only: a saved one keeps exactly the comps it was saved with.
     const compBox={res:null, pending:false}; let compsP=null;
-    if(!saved && site.center){
+    const _srPick=(!opts && !saved && site.center && window._srCompsForProposal) ? window._srCompsForProposal(site.center) : null;   // SRCOMPS-20261210 — the comps ticked in 📊 Run Comps
+    if(_srPick){ compBox.res=_srPick; _omStep(win,'Using the '+_srPick.picks.length+' comps you picked…'); }
+    else if(!saved && site.center){
       const _cIds=((site.poly&&Array.isArray(site.poly.ids)&&site.poly.ids.length)?site.poly.ids:[p.parcelId, cp.parcelId, parcel]).filter(Boolean);
       compBox.pending=true;
       compsP=_propFindComps(site.center, acres, {excludeIds:_cIds}).catch(e=>{ console.warn('[PROPCOMPS] search failed', e); return {pool:[], picks:[], radius:0, failed:true}; }).then(r=>{ compBox.res=r; compBox.pending=false; return r; });
@@ -22618,7 +22621,7 @@ function _propOpen(win, X){
     coverUrl: saved&&saved.coverUrl||'',
     aiDraft: (saved&&saved.aiDraft!=null) ? !!saved.aiDraft : (!(saved&&saved.bovText) && !!val(bovAI.narrative)),
     advisorUids: advUids.slice(),   // DOCADV-20261130
-    comps: (saved&&Array.isArray(saved.comps)) ? saved.comps.slice(0,5) : (((X.compBox&&X.compBox.res&&X.compBox.res.picks)||[]).slice(0,3)),   // PROPCOMPS-20261203
+    comps: (saved&&Array.isArray(saved.comps)) ? saved.comps.slice(0,5) : (((X.compBox&&X.compBox.res&&X.compBox.res.picks)||[]).slice(0,(X.compBox&&X.compBox.res&&X.compBox.res.fromSR)?4:3)),   // PROPCOMPS-20261203 · SRCOMPS-20261210 (3–4 picked)
     sqft: sf, acres, projectName,
   };
   // Card photos the advisor already has (banner + image attachments) are offered, not forced.
@@ -23329,7 +23332,7 @@ async function _pcRollComps(center, acres, opts){
   const where=(k, yrs)=>`Acres>=${A?(A/k).toFixed(3):'0.5'}${A?' AND Acres<='+(A*k).toFixed(3):''} AND SALE_PRC1>=25000 AND SALE_YR1>=${Y-yrs} AND DOR_UC IN (${uc})`;
   let rows=[], lastOk=0, any=false;
   const take=r=>{ const have=new Set(rows.map(x=>x.PARCEL_ID)); for(const x of r) if(!have.has(x.PARCEL_ID)){ rows.push(x); have.add(x.PARCEL_ID); } };
-  const enough=()=>_pcSales(rows, c, opts.excludeIds).filter(s=>s.qualified).length>=Math.max(1, 5-(Number(opts.have)||0));
+  const enough=()=>_pcSales(rows, c, opts.excludeIds).filter(s=>s.qualified).length>=Math.max(1, (opts.all?20:5)-(Number(opts.have)||0));   // SRCOMPS-20261210: opts.all = 📊 Run Comps
   for(const R of [1.5, 3, 6, 12]){
     if(Date.now()-t0>70000) break;
     let r=await _pcQuery(c, R, where(5,3));
@@ -23615,7 +23618,7 @@ async function _propFindComps(center, acres, opts){
   if(db && elc.length+((roll.sales||[]).length)<3) elc=_elcSales(db, c, A, {excludeIds:opts.excludeIds, years:5, band:12});   // thin market
   const m=_pcMerge(roll.sales||[], elc, A);
   out.counts={roll:m.roll, elc:m.elc}; out.rollFailed=!!roll.failed; out.failed=!!roll.failed && !db;
-  out.pool=m.items.slice(0,20).map(x=>x.comp);
+  out.pool=m.items.slice(0, opts.all?80:20).map(x=>x.comp);   // SRCOMPS-20261210: 📊 Run Comps shows every match
   out.radius=Math.max(roll.radius||0, Math.ceil(out.pool.reduce((t,x)=>Math.max(t, x.dist||0), 0)));
   out.picks=out.pool.slice(0,3).map(x=>Object.assign({}, x));
   const need=out.picks.filter(p=>!p.zoning);
@@ -23809,6 +23812,7 @@ async function _srOpenRun(id){
     setTimeout(()=>{ try{ _valInitFloodMinimap(); }catch(e){} }, 150);
     if(ctx.paDeepLink) try{ _valRefreshCoordLinks(r.county, pa, ctx.paDeepLink, ctx.fdepUrl, ctx.swfwmdUrl, ctx.inSwfwmd, ctx.municodeUrl, P.municodeLabel||('📖 Municode — '+r.county+' County')); }catch(e){}
     window._srCurrent={id:r.id, siteKey:r.siteKey, county:r.county, parcel:r.parcel, address:r.address, label:r.label, createdAt:r.createdAt};
+    try{ if(window._srCompsRestore) window._srCompsRestore(r); }catch(e){ console.warn('[SRCOMPS]', e); }   // SRCOMPS-20261210
     _srSetStatus('📂 Saved research from <b>'+_srEsc(_srWhen(r.createdAt))+'</b>'+(r.createdByName?' by '+_srEsc(r.createdByName):'')+' — 🔍 Run Research again for today’s data');
     _srRenderDraftStrip(r.siteKey);
   }catch(e){
@@ -24129,6 +24133,468 @@ window._srDeleteRun = async function(id){
   document.head.appendChild(st);
 })();
 /* ===== SRSAVE_BLOCK_END ===== */
+/* ═══ SRCOMPS-20261210 — 📊 Run Comps on the Site Research tab ═══════════════════════════════════════════════
+   Ryan (2026-12-10): "in the site research tab, we want to add another button next to run research which is run comps.
+   this should pull comps that match the parcel. we should then be able to chose 3-4 to add to the proposal, but it should
+   show everything relevant that matches"
+   • 📊 Run Comps sits next to 🔍 Run Research. It needs only the site (pin, typed parcels or address) — research first is
+     optional. It finds the parcel outline (assemblages too) and runs the proposal's comp search in its wide mode
+     (_propFindComps {all:true}): every land sale in the ELC Comps tab database + the Florida DOR roll that matches —
+     ⅕×–5× the site's acreage, last 3 years (¹⁄₁₂×–12× and 5 years when the market is thin), out to 12 miles — up to 80,
+     best match first. The roll search keeps widening until ~20 good sales are found (the proposal's own search stops at 5).
+   • The list opens in its own window: map (★ site, numbered picks, dots for the rest) + table (address, sale date,
+     acres, zoning, price, $/acre, miles, source, roll notes). Filters: source, distance, sold within, arm's-length only;
+     sort by best match / nearest / newest / closest size / $/acre / price. Zoning fills in behind the list.
+     📊 MapWise sales only on a click (billed per record, same 30-day cache as the MapWise card and the proposal).
+   • The 3 best matches start ticked; tick 3–4 (4 max). They print in the order ticked. 📝 Proposal from this tab
+     uses exactly those on its Comparable Sales page and the AI's BOV weighs them; everything else found stays in
+     the editor's "Add a recorded sale" list. A proposal saved earlier keeps its own comps (unchanged rule).
+   • The picks + list are saved on the 🗂 Saved research run (when the person who ran it is signed in) and come back
+     when it is reopened. A run at a different site clears them.
+   ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════ */
+const _SRC={MAX:4, MIN:3, NEAR:0.5, POOL:80};
+const _SRC_LBL={elc:'ELC Comps tab', fdor:'DOR roll', mapwise:'MapWise', manual:'Your comp'};
+const _srcUI={src:{elc:true, fdor:true, mapwise:true}, dist:0, yrs:0, arms:false, sort:'best', map:null, layer:null, fitted:false, mwWide:false, searching:false, zq:false, tok:0, msg:''};
+window._srComps=window._srComps||null;
+
+function _srcE(s){ return String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function _srcVal(id){ return ((document.getElementById(id)||{}).value||'').trim(); }
+function _srcIdent(c){ return c&&c.id ? 'id:'+c.id : 'k:'+((c&&c.k)||''); }
+function _srcMoney(n){ n=Number(n); return n>0 ? '$'+Math.round(n).toLocaleString() : '—'; }
+function _srcAc(n){ n=Number(n); if(!(n>0)) return '—'; return n>=100?Math.round(n).toLocaleString():n>=10?n.toFixed(1):n.toFixed(2); }
+function _srcPpa(c){ const p=Number(c&&c.price), a=Number(c&&c.acres); return (p>0&&a>0)?p/a:0; }
+// "Mar 2026" / "2026" → months since year 0 (for sorting / the sold-within filter). Unknown → 0.
+function _srcWhen(c){
+  const m=/^(?:([A-Za-z]{3})[a-z]*\.?\s+)?(\d{4})$/.exec(String(c&&c.date||'').trim()); if(!m) return 0;
+  const mi=m[1] ? _PC_MON.indexOf(m[1][0].toUpperCase()+m[1].slice(1,3).toLowerCase()) : 5;
+  return (+m[2])*12+(mi<0?5:mi);
+}
+function _srcNear(a, b, mi){ return !!(a && b && a.lat!=null && b.lat!=null && a.lon!=null && b.lon!=null && _pcMiles({lat:+a.lat, lon:+a.lon}, {lat:+b.lat, lon:+b.lon})<=(mi||_SRC.NEAR)); }
+function _srcIdsNow(){
+  const v=(typeof window._valParcelList==='function') ? window._valParcelList() : [_srcVal('val-parcel')];
+  return (v||[]).map(_pcNorm).filter(Boolean);
+}
+// Same site = near (½ mi) AND, when both sides have typed parcel IDs, at least one in common.
+function _srcSameSite(S, center, ids){
+  if(!S || !center || !_srcNear(center, S.center, _SRC.NEAR)) return false;
+  const a=(ids||[]).map(_pcNorm).filter(Boolean), b=(S.typed||[]).concat(S.ids||[]).map(_pcNorm).filter(Boolean);
+  return !a.length || !(S.typed||[]).length || a.some(x=>b.includes(x));
+}
+function _srcDupe(p, c){
+  return p.price>0 && c.price>0 && Math.abs(p.price-c.price)<=Math.max(1, c.price*0.01) && String(p.date).slice(-4)===String(c.date).slice(-4)
+    && p.lat!=null && c.lat!=null && Math.abs(p.lat-c.lat)<0.008 && Math.abs(p.lon-c.lon)<0.008;
+}
+function _srcPicks(S){ S=S||window._srComps; if(!S || !Array.isArray(S.pool)) return []; return (S.pick||[]).map(k=>S.pool.find(c=>_srcIdent(c)===k)).filter(Boolean); }
+// Firestore takes no undefined and no helper flags.
+function _srcSlim(c){
+  const n=v=>(v==null||v===''||!isFinite(Number(v)))?null:Number(v);
+  return {id:String(c.id||''), k:String(c.k||''), address:String(c.address||''), date:String(c.date||''), acres:n(c.acres), zoning:String(c.zoning||''), price:n(c.price), note:String(c.note||''), lat:n(c.lat), lon:n(c.lon), dist:n(c.dist), src:String(c.src||'')};
+}
+
+// ── the button next to 🔍 Run Research ──
+function _srcBtn(){
+  const b=document.getElementById('val-comps-btn'); if(!b) return;
+  const S=window._srComps, n=_srcPicks(S).length;
+  b.textContent=_srcUI.searching ? '⏳ Finding comps…' : (S && S.pool && S.pool.length ? '📊 Comps · '+n+' picked' : '📊 Run Comps');
+  b.setAttribute('aria-label', _srcUI.searching ? 'Finding comps — open the comp list' : (S && S.pool && S.pool.length ? 'Comps — '+n+' picked for the proposal. Open the comp list' : 'Run Comps — find recorded land sales that match this parcel'));
+}
+
+async function _valRunComps(opts){
+  opts=(opts && typeof opts==='object') ? opts : {};
+  if(_srcUI.searching){ _srcOpen(); return; }
+  if(window._valNormalizeParcels) try{ window._valNormalizeParcels(); }catch(e){}
+  const county=_srcVal('val-county'), address=_srcVal('val-address');
+  const ids=((typeof window._valParcelList==='function') ? window._valParcelList() : [_srcVal('val-parcel')]).filter(Boolean);
+  let pinned=false; try{ pinned=(typeof _valMarker!=='undefined') && !!_valMarker; }catch(e){}
+  if(!ids.length && !address && !pinned){ showToast('Enter a parcel ID or address — or click the parcel on the map — then 📊 Run Comps.','error'); return; }
+  const btn=document.getElementById('val-comps-btn');
+  const restore=(typeof elcBusy==='function' && btn) ? elcBusy(btn,'Finding the parcel…') : null;
+  const tok=++_srcUI.tok;
+  try{
+    const pt=await _omResolvePoint(address, ids.join(', '), county, null);
+    if(!pt || pt.lat==null) throw new Error('Could not find this site on the map — check the parcel ID or address, or click the parcel on the map.');
+    const S0=window._srComps;
+    if(!opts.fresh && S0 && Array.isArray(S0.pool) && S0.pool.length && _srcSameSite(S0, pt, ids)){ if(restore) restore(); _srcBtn(); _srcOpen(); return; }
+    const poly=await Promise.race([Promise.resolve(_omParcelSet(pt, address, ids)).catch(()=>null), new Promise(r=>setTimeout(()=>r(null), 25000))]);
+    if(tok!==_srcUI.tok) return;
+    const center=(poly && Array.isArray(poly.centroid)) ? {lat:poly.centroid[1], lon:poly.centroid[0]} : {lat:pt.lat, lon:pt.lon};
+    const conf=window._valConfirmed, d=window._valLastResult;
+    const same=!!(conf && conf.lat!=null && _srcNear(center, conf, _SRC.NEAR));
+    const p=(same && d && d.property) || {}, cp=(same && conf.parcel) || {};
+    const acres=(poly && poly.count>1 && poly.acres>0) ? +poly.acres.toFixed(2)   // assemblage → every parcel
+      : (parseFloat(String(p.acreage||cp.acreage||'').replace(/,/g,'')) || ((poly && poly.acres>0) ? +poly.acres.toFixed(2) : null));
+    const zCode=same ? ((conf.cityZoning && !conf.cityZoning._noAnswer && conf.cityZoning.code) || (conf.zoning && conf.zoning.code) || p.zoning || '') : '';
+    const exIds=((poly && Array.isArray(poly.ids) && poly.ids.length) ? poly.ids : ids).concat([p.parcelId, cp.parcelId]).filter(Boolean);
+    const label=address ? address.split(',')[0].trim() : (ids.length ? ('Parcel '+ids[0]+(ids.length>1 ? ' + '+(ids.length-1)+' more' : '')) : 'Pinned site');
+    window._srComps={pt:{lat:+pt.lat, lon:+pt.lon}, center:{lat:+(+center.lat).toFixed(6), lon:+(+center.lon).toFixed(6)}, acres, zoning:String(zCode||''), typed:ids.map(_pcNorm).filter(Boolean), ids:exIds,
+      label, county, pool:[], pick:[], radius:0, counts:{}, failed:false, at:Date.now(), runId:''};
+    _srcUI.mwWide=false; _srcUI.fitted=false; _srcUI.msg='';
+    if(restore) restore();
+    _srcUI.searching=true; _srcBtn(); _srcOpen();
+    let res;
+    try{ res=await _propFindComps(center, acres, {excludeIds:exIds, all:true, zoning:false}); }
+    catch(e){ console.warn('[SRCOMPS] search failed', e); res={pool:[], failed:true}; }
+    if(tok!==_srcUI.tok) return;
+    const S=window._srComps;
+    S.pool=(res.pool||[]).slice(0, _SRC.POOL); S.radius=res.radius||0; S.counts=Object.assign({}, res.counts||{}); S.failed=!!res.failed; S.rollFailed=!!res.rollFailed;
+    S.pick=S.pool.slice(0, _SRC.MIN).map(_srcIdent);
+    _srcUI.searching=false; _srcBtn(); _srcPaint(); _srcZoneFill();
+  }catch(e){
+    if(tok===_srcUI.tok){ _srcUI.searching=false; }
+    if(restore) try{ restore(); }catch(_){}
+    _srcBtn(); _srcPaint();
+    showToast((e && e.message) || String(e), 'error');
+  }
+}
+window._valRunComps=_valRunComps;
+
+// ── zoning behind the list (comps from the roll / MapWise carry none) ──
+async function _srcZoneFill(){
+  if(_srcUI.zq) return; _srcUI.zq=true;
+  const S=window._srComps;
+  try{
+    if(!S || !Array.isArray(S.pool)) return;
+    let n=0;
+    const next=()=>{ const picked=new Set(S.pick||[]); const left=S.pool.filter(c=>!c.zoning && !c._zt && c.lat!=null && c.src!=='manual');
+      left.sort((a,b)=>(picked.has(_srcIdent(b))?1:0)-(picked.has(_srcIdent(a))?1:0)); return left[0]; };
+    const worker=async()=>{ for(;;){
+      if(window._srComps!==S || n>=60) return;
+      const c=next(); if(!c) return; c._zt=1; n++;
+      let z=''; try{ z=await Promise.race([_propCompZoning(c.lat, c.lon), new Promise(r=>setTimeout(()=>r(''), 15000))]); }catch(e){}
+      if(z) c.zoning=z; else c._zfail=1;
+      _srcCell(c);
+    } };
+    await Promise.all([worker(), worker(), worker()]);
+  }finally{ _srcUI.zq=false; }
+}
+function _srcCell(c){
+  const tb=document.getElementById('src-rows'); if(!tb) return;
+  const k=_srcIdent(c);
+  for(const tr of tb.rows){ if(tr.dataset.k===k){ const td=tr.querySelector('[data-z]'); if(td) td.textContent=c.zoning || (c._zt && !c._zfail ? '…' : '—'); } }
+}
+
+// ── the comp list window ──
+function _srcClose(){
+  const ov=document.getElementById('src-ov'); if(ov) ov.remove();
+  if(_srcUI.map){ try{ _srcUI.map.remove(); }catch(e){} _srcUI.map=null; _srcUI.layer=null; }
+  _srcBtn();
+  const b=document.getElementById('val-comps-btn'); if(b) try{ b.focus(); }catch(e){}
+}
+window._srcClose=_srcClose;
+
+function _srcOpen(){
+  if(_srcUI.map && !document.body.contains(_srcUI.map.getContainer())){ try{ _srcUI.map.remove(); }catch(e){} _srcUI.map=null; _srcUI.layer=null; }
+  let ov=document.getElementById('src-ov');
+  if(!ov){
+    ov=document.createElement('div'); ov.id='src-ov';
+    ov.className='fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4'; ov.style.zIndex='2000';   // above the Leaflet aerial
+    const yrOpt=[[0,'Any time'],[1,'Last 12 months'],[2,'Last 2 years'],[3,'Last 3 years']].map(([v,t])=>`<option value="${v}"${_srcUI.yrs===v?' selected':''}>${t}</option>`).join('');
+    const miOpt=[[0,'Any distance'],[1,'1 mi'],[3,'3 mi'],[5,'5 mi'],[10,'10 mi']].map(([v,t])=>`<option value="${v}"${_srcUI.dist===v?' selected':''}>${t}</option>`).join('');
+    const soOpt=[['best','Best match'],['near','Nearest'],['new','Newest'],['size','Closest in size'],['ppa','$/acre, high → low'],['price','Price, high → low']].map(([v,t])=>`<option value="${v}"${_srcUI.sort===v?' selected':''}>${t}</option>`).join('');
+    ov.innerHTML=`<div class="sr-modal src-modal" role="dialog" aria-modal="true" aria-labelledby="src-h">
+      <div class="sr-head"><div style="min-width:0"><h3 id="src-h">📊 Comparable land sales</h3><div id="src-sub" class="src-sub"></div></div><button type="button" class="sr-x" id="src-x" aria-label="Close">✕</button></div>
+      <div class="src-tools" role="group" aria-label="Filter the comps">
+        <span class="src-chips" role="group" aria-label="Sources">
+          <button type="button" class="src-chip" data-src="elc" aria-pressed="${_srcUI.src.elc}">ELC Comps tab</button>
+          <button type="button" class="src-chip" data-src="fdor" aria-pressed="${_srcUI.src.fdor}">DOR roll</button>
+          <button type="button" class="src-chip" data-src="mapwise" aria-pressed="${_srcUI.src.mapwise}">MapWise</button>
+        </span>
+        <label class="src-f">Within <select id="src-dist">${miOpt}</select></label>
+        <label class="src-f">Sold <select id="src-yrs">${yrOpt}</select></label>
+        <label class="src-f src-ck"><input type="checkbox" id="src-arms"${_srcUI.arms?' checked':''}> Arm’s-length only</label>
+        <label class="src-f">Sort <select id="src-sort">${soOpt}</select></label>
+        <span class="src-sp"></span>
+        <button type="button" class="sr-btn" id="src-mw" title="Recorded land sales near the site from MapWise — billed to ELC's MapWise account per record returned (25 at most). A search already run in Site Research or a proposal is not billed again.">📊 MapWise sales · ≈ $0.06 / record</button>
+        <button type="button" class="sr-btn" id="src-again" title="Search the ELC Comps tab and the DOR roll again">🔄 Search again</button>
+      </div>
+      <div class="src-body"><div id="src-map" class="src-map" role="img" aria-label="Map of the site and the comparable sales"></div>
+        <div class="src-tw"><table class="src-tbl"><thead><tr><th scope="col"><span class="src-vh">Pick</span></th><th scope="col">#</th><th scope="col">Property</th><th scope="col">Sold</th><th scope="col" class="r">Acres</th><th scope="col">Zoning</th><th scope="col" class="r">Price</th><th scope="col" class="r">Per acre</th><th scope="col" class="r">From site</th></tr></thead><tbody id="src-rows"></tbody></table></div></div>
+      <div class="src-foot"><span id="src-count" role="status" aria-live="polite"></span><span class="src-sp"></span>
+        <button type="button" class="sr-btn" id="src-clear">Clear picks</button>
+        <button type="button" class="sr-btn sr-ok" id="src-use">✅ Use these comps</button>
+        <button type="button" class="sr-btn src-prop" id="src-prop">📝 Proposal with these</button>
+      </div>
+    </div>`;
+    document.body.appendChild(ov);
+    ov.addEventListener('click', e=>{ if(e.target===ov) _srcClose(); });
+    ov.querySelector('#src-x').addEventListener('click', _srcClose);
+    ov.querySelectorAll('.src-chip').forEach(b=>b.addEventListener('click', ()=>{ const k=b.dataset.src; _srcUI.src[k]=!_srcUI.src[k]; b.setAttribute('aria-pressed', String(_srcUI.src[k])); _srcPaint(); }));
+    ov.querySelector('#src-dist').addEventListener('change', e=>{ _srcUI.dist=+e.target.value||0; _srcPaint(); });
+    ov.querySelector('#src-yrs').addEventListener('change', e=>{ _srcUI.yrs=+e.target.value||0; _srcPaint(); });
+    ov.querySelector('#src-arms').addEventListener('change', e=>{ _srcUI.arms=!!e.target.checked; _srcPaint(); });
+    ov.querySelector('#src-sort').addEventListener('change', e=>{ _srcUI.sort=e.target.value||'best'; _srcPaint(); });
+    ov.querySelector('#src-mw').addEventListener('click', e=>_srcMapwise(e.currentTarget));
+    ov.querySelector('#src-again').addEventListener('click', ()=>{ _valRunComps({fresh:true}); });
+    ov.querySelector('#src-clear').addEventListener('click', ()=>{ const S=window._srComps; if(!S) return; const was=(S.pick||[]).slice(); S.pick=[]; _srcPaint(); _srcBtn();
+      if(was.length && typeof showUndoToast==='function') showUndoToast('Picks cleared.', ()=>{ S.pick=was; _srcPaint(); _srcBtn(); }, 8000); });
+    ov.querySelector('#src-use').addEventListener('click', ()=>_srcUse(false));
+    ov.querySelector('#src-prop').addEventListener('click', ()=>_srcUse(true));
+    const rows=ov.querySelector('#src-rows');
+    rows.addEventListener('change', e=>{ const t=e.target; if(t && t.matches('input[type=checkbox][data-k]')) _srcToggle(t.dataset.k); });
+    rows.addEventListener('click', e=>{ if(e.target.closest('input,button,a,label')) return; const tr=e.target.closest('tr[data-k]'); if(tr) _srcToggle(tr.dataset.k); });
+    setTimeout(()=>{ const x=document.getElementById('src-x'); if(x) x.focus(); }, 30);
+  }
+  _srcPaint();
+}
+
+function _srcToggle(k){
+  const S=window._srComps; if(!S) return;
+  S.pick=S.pick||[];
+  const i=S.pick.indexOf(k);
+  if(i>=0) S.pick.splice(i,1);
+  else if(S.pick.length>=_SRC.MAX){ _srcUI.msg='4 comps max — untick one to add another.'; _srcPaint(); return; }
+  else S.pick.push(k);
+  _srcUI.msg=''; _srcPaint(); _srcBtn();
+}
+
+// What the table shows: filters + sort. Picked comps always show, at the top, in pick order.
+function _srcRows(S){
+  const A=Number(S.acres)>0 ? Number(S.acres) : 0, now=new Date(), nowM=now.getFullYear()*12+now.getMonth();
+  const picked=new Set(S.pick||[]);
+  const list=S.pool.map((c,i)=>({c,i})).filter(({c})=>{
+    if(picked.has(_srcIdent(c))) return false;
+    if(_srcUI.src[c.src]===false) return false;
+    if(_srcUI.dist>0 && !(c.dist!=null && c.dist<=_srcUI.dist)) return false;
+    if(_srcUI.yrs>0){ const w=_srcWhen(c); if(!w || nowM-w>_srcUI.yrs*12) return false; }
+    if(_srcUI.arms && /not coded arm/i.test(c.note||'')) return false;
+    return true;
+  });
+  const key={
+    best:x=>x.i,
+    near:x=>x.c.dist==null ? 1e9 : x.c.dist,
+    new:x=>-_srcWhen(x.c),
+    size:x=>(A>0 && x.c.acres>0) ? Math.abs(Math.log2(x.c.acres/A)) : 1e9,
+    ppa:x=>-_srcPpa(x.c),
+    price:x=>-(Number(x.c.price)||0),
+  }[_srcUI.sort] || (x=>x.i);
+  list.sort((a,b)=>(key(a)-key(b)) || (a.i-b.i));
+  return {picked:_srcPicks(S), rest:list.map(x=>x.c)};
+}
+
+function _srcPaint(){
+  const ov=document.getElementById('src-ov'); if(!ov) return;
+  const S=window._srComps, $=id=>ov.querySelector('#'+id);
+  const sub=$('src-sub'), tb=$('src-rows'), cnt=$('src-count');
+  const searching=_srcUI.searching;
+  const ae=document.activeElement, focusK=(ae && ae.matches && ae.matches('#src-rows input[data-k]')) ? ae.dataset.k : null, tw=ov.querySelector('.src-tw'), keepTop=tw?tw.scrollTop:0;
+  if(S){
+    const bits=[S.label, S.acres>0 ? _srcAc(S.acres)+' ac' : 'acreage unknown', S.zoning ? 'zoned '+S.zoning : ''].filter(Boolean);
+    sub.textContent=bits.join(' · ');
+  } else sub.textContent='';
+  ['src-mw','src-again','src-clear','src-use','src-prop'].forEach(id=>{ const b=$(id); if(b) b.disabled=searching || !S; });
+  const mw=$('src-mw'); if(mw && !mw.dataset.busy) mw.textContent=_srcUI.mwWide ? '📊 Widen MapWise to 3 mi · ≈ $0.06 / record' : '📊 MapWise sales · ≈ $0.06 / record';
+  tb.innerHTML='';
+  if(searching || !S){
+    tb.innerHTML=`<tr><td colspan="9" class="src-empty">⏳ Searching the ELC Comps tab and the Florida DOR parcel roll for every land sale that matches this site — this can take up to a minute…</td></tr>`;
+    cnt.textContent='Searching…'; _srcMap(S, [], []); return;
+  }
+  const {picked, rest}=_srcRows(S);
+  const row=(c, n)=>{
+    const k=_srcIdent(c), on=n>0, v=_srcPpa(c), tr=document.createElement('tr');
+    tr.dataset.k=k; if(on) tr.className='on';
+    const full=!on && (S.pick||[]).length>=_SRC.MAX;
+    tr.innerHTML=`<td><input type="checkbox" data-k="${_srcE(k)}" ${on?'checked':''} ${full?'disabled':''} aria-label="${on?'Untick':'Pick'} ${_srcE(c.address||'this sale')}"></td>
+      <td class="src-n">${on?'<span class="src-badge">'+n+'</span>':''}</td>
+      <td><div class="src-a">${_srcE(c.address||'—')}</div><div class="src-note"><span class="src-tag src-${_srcE(c.src||'')}">${_srcE(_SRC_LBL[c.src]||c.src||'')}</span>${c.note?' '+_srcE(c.note):''}</div></td>
+      <td>${_srcE(c.date||'—')}</td><td class="r">${_srcAc(c.acres)}</td><td data-z>${_srcE(c.zoning || (c._zt && !c._zfail ? '…' : '—'))}</td>
+      <td class="r">${_srcMoney(c.price)}</td><td class="r">${v?_srcMoney(v):'—'}</td><td class="r">${c.dist!=null ? (c.dist<0.1?'&lt; 0.1':(+c.dist).toFixed(1))+' mi' : '—'}</td>`;
+    tb.appendChild(tr);
+  };
+  picked.forEach((c,i)=>row(c, i+1));
+  if(picked.length && rest.length){ const sep=document.createElement('tr'); sep.className='src-sep'; sep.innerHTML='<td colspan="9">Everything else that matches</td>'; tb.appendChild(sep); }
+  rest.forEach(c=>row(c, 0));
+  if(!S.pool.length){
+    tb.innerHTML=`<tr><td colspan="9" class="src-empty">${S.failed ? '⚠️ The state parcel roll and the Comps tab did not answer — 🔄 Search again in a minute.' : 'No recorded land sales of a similar size were found within 12 miles in the last 5 years. Try 📊 MapWise sales, or add your own comps in the proposal editor.'}</td></tr>`;
+  } else if(!rest.length && !picked.length){
+    tb.innerHTML='<tr><td colspan="9" class="src-empty">No sales match these filters — loosen them to see more.</td></tr>';
+  }
+  const ct=S.counts||{}, srcTxt=[ct.elc?ct.elc+' ELC Comps tab':'', ct.roll?ct.roll+' DOR roll':'', ct.mapwise?ct.mapwise+' MapWise':''].filter(Boolean).join(' · ');
+  const shown=picked.length+rest.length, pv=picked.map(_srcPpa).filter(Boolean), avg=pv.length ? pv.reduce((t,x)=>t+x,0)/pv.length : 0;
+  const need=Math.min(_SRC.MIN, S.pool.length);
+  cnt.innerHTML=_srcUI.msg ? _srcE(_srcUI.msg)
+    : `<b>${picked.length} picked</b>${picked.length<need?' — pick '+(need<_SRC.MIN?need:'3–4'):picked.length<_SRC.MAX?' — pick 1 more or use these':''}${avg?' · picks avg '+_srcMoney(avg)+'/ac':''} · showing ${shown} of ${S.pool.length} sales${S.radius?' within '+S.radius+' mi':''}${srcTxt?' ('+srcTxt+')':''}${S.rollFailed?' · ⚠️ DOR roll did not answer':''}`;
+  if(tw) tw.scrollTop=keepTop;
+  if(focusK){ const f=[...tb.querySelectorAll('input[data-k]')].find(i=>i.dataset.k===focusK); if(f) try{ f.focus({preventScroll:false}); }catch(e){} }   // keyboard users keep their place
+  const use=$('src-use'), prop=$('src-prop');
+  if(use) use.textContent=picked.length ? '✅ Use these '+picked.length : '✅ Use these comps';
+  if(use) use.disabled=picked.length<need;
+  const conf=window._valConfirmed, ready=!!(window._valLastResult && conf && conf.lat!=null && _srcNear(S.center, conf, _SRC.NEAR));
+  if(prop){ prop.style.display=ready?'':'none'; prop.disabled=picked.length<need; }
+  if(use) use.title=ready ? 'Keep these picks for 📝 Proposal' : 'Keep these picks — 🔍 Run Research, then 📝 Proposal puts them on its Comparable Sales page';
+  _srcMap(S, picked, rest);
+}
+
+function _srcMap(S, picked, rest){
+  const el=document.getElementById('src-map');
+  if(!el || typeof L==='undefined') { if(el) el.style.display='none'; return; }
+  if(!_srcUI.map){
+    try{
+      _srcUI.map=L.map(el, {zoomControl:true, attributionControl:false});
+      L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {maxZoom:19}).addTo(_srcUI.map);
+      L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', {maxZoom:19, opacity:.85}).addTo(_srcUI.map);
+      _srcUI.layer=L.layerGroup().addTo(_srcUI.map);
+      _srcUI.fitted=false;
+      setTimeout(()=>{ try{ _srcUI.map && _srcUI.map.invalidateSize(); }catch(e){} }, 80);
+    }catch(e){ console.warn('[SRCOMPS] map', e); _srcUI.map=null; return; }
+  }
+  const map=_srcUI.map, lay=_srcUI.layer; lay.clearLayers();
+  if(!S || !S.center){ map.setView([27.8,-81.6], 7); return; }
+  const pts=[[S.center.lat, S.center.lon]];
+  rest.forEach(c=>{ if(c.lat==null) return; pts.push([c.lat,c.lon]);
+    const m=L.circleMarker([c.lat,c.lon], {radius:7, color:'#ffffff', weight:2, fillColor:'#0FA3A6', fillOpacity:.85}).addTo(lay);
+    m.bindTooltip(_srcE(c.address)+'<br>'+_srcE(c.date)+' · '+_srcAc(c.acres)+' ac · '+_srcMoney(c.price), {direction:'top'});
+    m.on('click', ()=>_srcToggle(_srcIdent(c))); });
+  picked.forEach((c,i)=>{ if(c.lat==null) return; pts.push([c.lat,c.lon]);
+    const m=L.marker([c.lat,c.lon], {icon:L.divIcon({className:'src-pin', html:'<span>'+(i+1)+'</span>', iconSize:[26,26], iconAnchor:[13,13]}), zIndexOffset:500, keyboard:false}).addTo(lay);
+    m.bindTooltip(_srcE(c.address)+'<br>'+_srcE(c.date)+' · '+_srcAc(c.acres)+' ac · '+_srcMoney(c.price), {direction:'top'});
+    m.on('click', ()=>_srcToggle(_srcIdent(c))); });
+  L.marker([S.center.lat, S.center.lon], {icon:L.divIcon({className:'src-star', html:'<span>★</span>', iconSize:[30,30], iconAnchor:[15,15]}), zIndexOffset:1000, keyboard:false}).addTo(lay).bindTooltip('Subject site', {direction:'top'});
+  if(!_srcUI.fitted && !_srcUI.searching){
+    _srcUI.fitted=true;
+    try{ if(pts.length>1) map.fitBounds(L.latLngBounds(pts).pad(0.12), {maxZoom:15}); else map.setView(pts[0], 14); }catch(e){}
+  } else if(_srcUI.searching){ try{ map.setView(pts[0], 13); }catch(e){} }
+}
+
+async function _srcMapwise(btn){
+  const S=window._srComps; if(!S || _srcUI.searching) return;
+  btn.dataset.busy='1'; btn.disabled=true; btn.textContent='Asking MapWise…';
+  try{
+    const r=await _propMapwiseComps(S.center, S.acres, {wide:_srcUI.mwWide, excludeIds:S.ids||[]});
+    let n=0;
+    (r.comps||[]).forEach(c=>{ if(!S.pool.some(p=>_srcIdent(p)===_srcIdent(c) || _srcDupe(p,c))){ S.pool.push(c); n++; } });
+    S.counts=Object.assign({}, S.counts, {mapwise:((S.counts&&S.counts.mapwise)||0)+n});
+    _srcUI.src.mapwise=true; const chip=document.querySelector('#src-ov .src-chip[data-src="mapwise"]'); if(chip) chip.setAttribute('aria-pressed','true');
+    showToast(r.total ? ('MapWise: '+r.total+' land sale'+(r.total>1?'s':'')+' within '+r.radius+' mi, last '+r.months+' months'+(r.cached?' (already paid for — no new charge)':'')+'. '+(n?n+' added to the list.':'All of them were already in the list.')) : ('MapWise found no land sales within '+r.radius+' mi in the last '+r.months+' months.'), 'success');
+    if(!_srcUI.mwWide && (r.total||0)<5) _srcUI.mwWide=true;
+    _srcZoneFill();
+  }catch(e){ showToast('MapWise: '+((e&&e.message)||e), 'error'); }
+  finally{ delete btn.dataset.busy; btn.disabled=false; _srcPaint(); }
+}
+
+// ✅ Use these / 📝 Proposal with these
+function _srcUse(andBuild){
+  const S=window._srComps; if(!S) return;
+  const picks=_srcPicks(S), need=Math.min(_SRC.MIN, S.pool.length);
+  if(picks.length<need){ _srcUI.msg='Pick at least '+need+' comps.'; _srcPaint(); setTimeout(()=>{ _srcUI.msg=''; _srcPaint(); }, 2500); return; }
+  _srcClose();
+  if(andBuild){ _valGenerateProposal(); }   // synchronous call so the proposal window is not pop-up blocked
+  else showToast(picks.length+' comp'+(picks.length>1?'s':'')+' kept — 📝 Proposal puts them on its Comparable Sales page.', 'success');
+  // zoning for the picks, then save them on the research run
+  (async()=>{
+    const need=picks.filter(c=>!c.zoning && c.lat!=null);
+    if(need.length) await Promise.race([Promise.all(need.map(async c=>{ try{ const z=await _propCompZoning(c.lat, c.lon); if(z) c.zoning=z; }catch(e){} })), new Promise(r=>setTimeout(r, 15000))]);
+    await _srcPersist();
+  })();
+}
+
+// Save the list + picks on the current 🗂 Saved research run (rule: the person who ran it, or an admin).
+async function _srcPersist(){
+  const S=window._srComps, cur=window._srCurrent, conf=window._valConfirmed;
+  if(!S || !Array.isArray(S.pool) || !S.pool.length || !cur || !cur.id) return false;
+  if(typeof _srReady==='function' && !_srReady()) return false;
+  if(!(conf && conf.lat!=null && _srcNear(S.center, conf, _SRC.NEAR))) return false;
+  try{
+    const {doc, updateDoc}=_fbFns;
+    await updateDoc(doc(_fbDb, _SR.RUNS, cur.id), {comps:{center:{lat:S.center.lat, lon:S.center.lon}, acres:(Number(S.acres)>0?Number(S.acres):null), zoning:String(S.zoning||''), label:String(S.label||''),
+      radius:Number(S.radius)||0, counts:{elc:Number(S.counts&&S.counts.elc)||0, roll:Number(S.counts&&S.counts.roll)||0, mapwise:Number(S.counts&&S.counts.mapwise)||0},
+      typed:(S.typed||[]).slice(0,10), pick:(S.pick||[]).slice(0,_SRC.MAX), pool:S.pool.slice(0,120).map(_srcSlim), at:Date.now(), by:(typeof _srWho==='function'?_srWho():'')}});
+    S.runId=cur.id;
+    return true;
+  }catch(e){ console.warn('[SRCOMPS] picks kept for this session only — not saved on the research run', e); return false; }
+}
+window._srcPersist=_srcPersist;
+
+// 📝 Proposal (Site Research only) asks for the picks. Same site, search finished, at least one pick.
+window._srCompsForProposal=function(center){
+  const S=window._srComps;
+  if(!S || _srcUI.searching || !Array.isArray(S.pool) || !center) return null;
+  if(!_srcSameSite(S, center, _srcIdsNow())) return null;
+  const picks=_srcPicks(S); if(!picks.length) return null;
+  const clone=c=>{ const o=_srcSlim(c); if(o.src==='') o.src='manual'; return o; };
+  return {pool:S.pool.map(clone), picks:picks.slice(0,_SRC.MAX).map(clone), radius:S.radius||0, counts:Object.assign({}, S.counts||{}), failed:false, fromSR:true};
+};
+
+// 🗂 Saved → reopening a research run brings its comps back (called by _srOpenRun).
+window._srCompsRestore=function(r){
+  const c=r && r.comps;
+  _srcUI.tok++; _srcUI.searching=false;
+  if(c && Array.isArray(c.pool) && c.center && c.center.lat!=null){
+    const pool=c.pool.map(x=>Object.assign({}, x));
+    window._srComps={pt:c.center, center:c.center, acres:c.acres!=null?c.acres:null, zoning:c.zoning||'', label:c.label||r.label||'', county:r.county||'',
+      typed:(c.typed||[]).slice(), ids:((r.parcels&&r.parcels.length)?r.parcels:[r.parcelId||r.parcel]).filter(Boolean),
+      pool, pick:(c.pick||[]).filter(k=>pool.some(x=>_srcIdent(x)===k)), radius:c.radius||0, counts:c.counts||{}, failed:false, at:c.at||0, runId:r.id};
+  } else if(window._srComps && !(r && r.lat!=null && _srcNear(window._srComps.center, r, _SRC.NEAR))){
+    window._srComps=null;
+  }
+  _srcUI.fitted=false; _srcBtn();
+};
+
+// A research run at a different site clears the comps; at the same site the comps are saved on the new run.
+(function(){
+  const orig=window._srAfterRun;
+  if(typeof orig!=='function' || orig.__srcomps) return;
+  const wrapped=async function(o){
+    const S=window._srComps, c=(o && o.conf && o.conf.lat!=null) ? o.conf : o;
+    if(S && !_srcUI.searching && c && c.lat!=null && !_srcSameSite(S, {lat:c.lat, lon:c.lon}, _srcIdsNow())){ window._srComps=null; _srcBtn(); }
+    const out=await orig.apply(this, arguments);
+    try{ if(window._srComps && !_srcUI.searching && window._srComps.pool && window._srComps.pool.length) await _srcPersist(); }catch(e){}
+    return out;
+  };
+  wrapped.__srcomps=true;
+  window._srAfterRun=wrapped;
+})();
+
+(function(){
+  if(document.getElementById('srcomps-css')) return;
+  const st=document.createElement('style'); st.id='srcomps-css';
+  st.textContent=`
+  #val-comps-btn{background:var(--surface,#fff);color:#047a72;border:1.5px solid #047a72;border-radius:9px;padding:.48rem 1.1rem;font-size:.88rem;font-weight:700;cursor:pointer;white-space:nowrap;flex:0 0 auto}
+  #val-comps-btn:hover{background:#e6f7f6} #val-comps-btn:disabled{opacity:.7;cursor:progress}
+  html.dark #val-comps-btn{color:#5eead4;border-color:#5eead4} html.dark #val-comps-btn:hover{background:rgba(0,178,169,.16)}
+  #val-comps-btn:focus-visible{outline:3px solid #00B2A9;outline-offset:2px}
+  .src-modal{width:min(1240px,100%);min-width:0;max-height:92vh;height:92vh;overflow:hidden}
+  .src-sub{font-size:.78rem;color:var(--text-2,#4b5563);margin-top:.15rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .src-tools{display:flex;flex-wrap:wrap;gap:.5rem .7rem;align-items:center;padding:.6rem 1.1rem;border-bottom:1px solid var(--border,#e5e7eb);font-size:.8rem}
+  .src-chips{display:inline-flex;gap:.3rem;flex-wrap:wrap}
+  .src-chip{background:var(--surface,#fff);color:var(--text-2,#4b5563);border:1px solid var(--border,#d1d5db);border-radius:999px;padding:.25rem .7rem;font-size:.78rem;font-weight:600;cursor:pointer;min-height:32px}
+  .src-chip[aria-pressed="true"]{background:#047a72;border-color:#047a72;color:#fff}
+  .src-f{display:inline-flex;gap:.35rem;align-items:center;color:var(--text-2,#4b5563);font-weight:600}
+  .src-f select{border:1px solid var(--border,#d1d5db);background:var(--bg,#fff);color:var(--text-1,#111827);border-radius:7px;padding:.25rem .4rem;font-size:.8rem;min-height:32px}
+  .src-ck input{width:16px;height:16px;accent-color:#047a72}
+  .src-sp{flex:1}
+  .src-body{flex:1;min-height:0;display:grid;grid-template-columns:minmax(300px,38%) minmax(0,1fr)}
+  .src-map{min-height:260px;border-right:1px solid var(--border,#e5e7eb);background:#1f2937}
+  .src-tw{overflow:auto;min-height:0}
+  .src-tbl{width:100%;border-collapse:collapse;font-size:.8rem;color:var(--text-1,#111827)}
+  .src-tbl th{position:sticky;top:0;z-index:1;background:var(--surface-2,#f3f4f6);color:var(--text-2,#4b5563);text-align:left;font-size:.68rem;text-transform:uppercase;letter-spacing:.04em;padding:.45rem .5rem;border-bottom:1px solid var(--border,#e5e7eb);white-space:nowrap}
+  .src-tbl td{padding:.45rem .5rem;border-bottom:1px solid var(--border,#e5e7eb);vertical-align:top}
+  .src-tbl .r{text-align:right;white-space:nowrap}
+  .src-tbl tr[data-k]{cursor:pointer} .src-tbl tr[data-k]:hover{background:var(--surface-2,#f9fafb)}
+  .src-tbl tr.on{background:rgba(0,178,169,.10)} .src-tbl tr.on:hover{background:rgba(0,178,169,.16)}
+  .src-tbl td input[type=checkbox]{width:18px;height:18px;accent-color:#047a72;cursor:pointer}
+  .src-tbl tr.src-sep td{background:var(--surface-2,#f3f4f6);color:var(--text-2,#4b5563);font-size:.68rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;cursor:default}
+  .src-a{font-weight:700;min-width:190px} .src-note{font-size:.72rem;color:var(--text-2,#4b5563);margin-top:.15rem;min-width:190px}
+  .src-tbl td:nth-child(4){white-space:nowrap}
+  .src-tag{display:inline-block;white-space:nowrap;font-size:.66rem;font-weight:700;border-radius:999px;padding:.02rem .45rem;margin-right:.15rem;background:#eef2f7;color:#374151}
+  .src-tag.src-elc{background:#fde8e9;color:#a3141b} .src-tag.src-fdor{background:#e6f7f6;color:#046b64} .src-tag.src-mapwise{background:#eef0fb;color:#3730a3}
+  html.dark .src-tag{background:rgba(255,255,255,.08);color:#e5e7eb} html.dark .src-tag.src-elc{background:rgba(227,38,47,.18);color:#fca5a5}
+  html.dark .src-tag.src-fdor{background:rgba(0,178,169,.16);color:#5eead4} html.dark .src-tag.src-mapwise{background:rgba(129,140,248,.18);color:#c7d2fe}
+  .src-n{width:28px} .src-badge{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:#047a72;color:#fff;font-weight:800;font-size:.75rem}
+  .src-vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+  .src-empty{padding:1.4rem 1rem!important;color:var(--text-2,#4b5563);text-align:center;cursor:default}
+  .src-foot{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;padding:.65rem 1.1rem;border-top:1px solid var(--border,#e5e7eb);font-size:.8rem;color:var(--text-2,#4b5563)}
+  .src-foot b{color:var(--text-1,#111827)}
+  .sr-btn.src-prop{background:#E3262F;border-color:#E3262F;color:#fff}
+  .sr-btn:disabled{opacity:.55;cursor:not-allowed}
+  .src-pin span,.src-star span{display:flex;align-items:center;justify-content:center;width:100%;height:100%;border-radius:50%;border:3px solid #fff;color:#fff;font:900 13px/1 Helvetica,Arial,sans-serif;box-shadow:0 1px 4px rgba(0,0,0,.45)}
+  .src-pin span{background:#047a72} .src-star span{background:#E3262F;font-size:16px}
+  .src-chip:focus-visible,.src-f select:focus-visible,.src-tbl input:focus-visible{outline:3px solid #00B2A9;outline-offset:2px}
+  @media (pointer:coarse){.src-chip,.src-f select{min-height:44px} .src-tbl td input[type=checkbox]{width:24px;height:24px}}
+  @media (max-width:767px){.src-modal{height:94vh;max-height:94vh}.src-body{grid-template-columns:minmax(0,1fr);grid-template-rows:200px minmax(0,1fr)}.src-map{border-right:0;border-bottom:1px solid var(--border,#e5e7eb);min-height:0}.src-f select{font-size:16px}.src-tools{max-height:30vh;overflow:auto}}
+  `;
+  document.head.appendChild(st);
+})();
+/* ═══ end SRCOMPS-20261210 ═══ */
 /* =======================================================
    🧩 MULTI-PARCEL SITE RESEARCH (ASSEMBLAGES) — marker ASMSR-20261130
    Ryan (2026-11-30): "some sites are 2-10 parcels that are sold as one, so need to be able to show that in
