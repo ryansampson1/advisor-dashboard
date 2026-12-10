@@ -61314,6 +61314,8 @@ function _pzInjectStyles(){
    log|previews} — owner + admins read, only the owner writes, and only `approvals` among the data docs (rules:
    docs/bmpriv-firestore-rules.md). The old shared eos/buyerMatch* docs (readable by every signed-in user) are moved into Ryan's
    space by the worker and scrubbed. 📍 My counties: listings outside them are not researched, shown, queued or sent.
+   BMSEARCH-20261210 (Ryan): 🔎 Search listings — search ELC's active listings + every market listing the CoStar alerts brought in, with
+   filters and 💾 saved searches, and e-mail the picks to a buyer (e.g. a 1031 buyer who calls) without waiting for a new listing.
    ======================================================= */
 const BM_OWNER_EMAILS=['ryan@thedirtdog.com'];
 const BM_LEGACY_COUNTIES=['Pasco','Hillsborough','Pinellas','Manatee','Sarasota','Polk'];   // BMPRIV-20261130 — Ryan's counties
@@ -61394,7 +61396,7 @@ function _bmCountyOk(c){ const want=((_bmState().cfg||{}).counties||[]).map(_bmC
 async function _bmSaveLists(msg){ await _bmSave({lists:_bmState().cfg.lists}, msg); }
 
 function viewBuyerMatch(){
-  _mrInjectStyles(); _bmInjectStyles();
+  _mrInjectStyles(); _bmInjectStyles(); _bmsInjectStyles();   // BMSEARCH-20261210
   if(!_bmCanAccess()){ setContent(`<div class="mr-wrap"><div class="mr-card" style="padding:2rem;text-align:center"><div style="font-size:2rem">🔒</div><p style="margin-top:.5rem;font-weight:700;color:var(--text-1)">Buyer Match isn’t open to your account yet.</p></div></div>`); return; }
   const st=_bmState();
   if(!st.cfg){ setContent(`<div class="mr-wrap" id="bm-loading"><div class="mr-card" style="padding:2rem;text-align:center" role="status"><span class="mr-muted">Loading Buyer Match…</span></div></div>`); _bmLoad().then(()=>{ if(document.getElementById('bm-loading')) viewBuyerMatch(); }); return; }
@@ -61426,16 +61428,17 @@ function viewBuyerMatch(){
     </div>
     <div class="bm-tabs" role="tablist">
       <button type="button" role="tab" aria-selected="${st.sub==='approve'}" class="bm-tab ${st.sub==='approve'?'on':''}" onclick="window._bmSub('approve')">✅ Approvals${_bmPending().length?` <span class="bm-count">${_bmPending().length}</span>`:''}</button>
+      <button type="button" role="tab" aria-selected="${st.sub==='search'}" class="bm-tab ${st.sub==='search'?'on':''}" onclick="window._bmSub('search')">🔎 Search listings</button>
       <button type="button" role="tab" aria-selected="${st.sub==='lists'}" class="bm-tab ${st.sub==='lists'?'on':''}" onclick="window._bmSub('lists')">📋 Buyer lists</button>
       <button type="button" role="tab" aria-selected="${st.sub==='props'}" class="bm-tab ${st.sub==='props'?'on':''}" onclick="window._bmSub('props')">🏷 Properties sent</button>
     </div>
     <div id="bm-body"></div>
   </div>`);
-  if(st.sub==='props') _bmRenderProps(); else if(st.sub==='lists') _bmRenderLists(); else _bmRenderApprovals();
+  if(st.sub==='props') _bmRenderProps(); else if(st.sub==='lists') _bmRenderLists(); else if(st.sub==='search') _bmRenderSearch(); else _bmRenderApprovals();   // BMSEARCH-20261210
 }
 window.viewBuyerMatch=viewBuyerMatch;
 window._bmSub=function(s){ _bmState().sub=s; viewBuyerMatch(); };
-window._bmView=async function(uid){ const st=_bmState(); if(!currentUser.isAdmin && uid!==_bmMyUid()) return; st.viewUid=uid===_bmMyUid()?null:uid; st.cfg=null; st.open={}; st.q={}; viewBuyerMatch(); };
+window._bmView=async function(uid){ const st=_bmState(); if(!currentUser.isAdmin && uid!==_bmMyUid()) return; st.viewUid=uid===_bmMyUid()?null:uid; st.cfg=null; st.open={}; st.q={}; if(st.s){ st.s.searchId=''; st.s.forContact=''; } viewBuyerMatch(); };
 window._bmRefresh=async function(btn){ const done=elcBusy(btn,'Refreshing…'); try{ await _bmLoad(true); viewBuyerMatch(); } finally{ done(); } };
 
 /* ---------- approvals (BMAPPROVE-20261117) ---------- */
@@ -61610,6 +61613,328 @@ window._bmAccessSave=async function(btn){
     document.getElementById('bm-acc-ov')?.remove(); showToast('Access saved','success'); try{ renderShell(); }catch(_){} viewBuyerMatch(); }
   catch(e){ showToast('Could not save: '+e.message,'error'); } finally{ done(); }
 };
+
+/* ---------- 🔎 Search listings — BMSEARCH-20261210 ----------
+   Ryan (2026-12-10): "In the Buyer Match could we create a list of current listings based on a filtered search for the buyer, not wait on
+   new listings. This might be helpful if a 1031 buyer contacts us. On the same idea it would be helpful to be able to search listings
+   based on filtered searches."
+   What it searches:
+     • ELC listings — every active listing on Terra's deal cards (seller-side, report stages; DO NOT MARKET never shows), same price /
+       photo / website / advisor the Land Listing Report uses. Under-contract listings only when "Include under contract" is ticked.
+     • Market listings — every for-sale land listing any advisor's CoStar Daily Alert has brought into Terra (elc-buyermatch-worker
+       POST /search), with its zoning, flood zone and AI buyer-use tags. Terra has no live CoStar feed: this is what the alerts caught,
+       so the "Seen" date shows how old each one is — confirm it's still available before calling the buyer.
+   Filters: keyword, buyer uses, counties, acreage, price, $/acre, unpriced on/off, high-risk flood zone off, how far back, sort.
+   💾 Saved searches live on the advisor's own buyerMatchUsers/{uid}.searches (private, like their lists); each can name the buyer it's for.
+   ✉️ Pick up to 15 listings → one branded e-mail per buyer (CRM contacts), with the advisor's own note → 👁 preview → Send. Sent from the
+   advisor's own address by the worker (POST /package), logged on the buyer's CRM history, never twice for one click, opted-out buyers
+   skipped. Market listings carry the "ELC is not the listing broker — we'd like to represent you" note; ELC listings are badged ours. */
+const BM_WORKER='https://elc-buyermatch-worker.dirtdog.workers.dev';
+const BM_PKG_MAX=15;
+const BM_USE_RX={
+  apartment:/multi-?family|apartment|\bmf\b|\brmf?\b|\brm-?\d|build.to.rent|\bbtr\b/i,
+  homebuilder:/single.family|subdivision|homesite|residential|\blots?\b|\bsf\b|\brs-?\d|\bpd-?r|\brpd\b|townhome|\bbtr\b/i,
+  alf:/\balf\b|senior|assisted|memory care|nursing/i,
+  industrial:/industrial|warehouse|\bflex\b|logistic|distribution|manufactur|\bios\b|outdoor storage|\b(il|ih|ig|ip|li|pid|ipd)\b|\bm-?\d\b|\bi-?\d\b/i,
+  retail:/retail|outparcel|\bpads?\b|corner|commercial|restaurant|\bqsr\b|\b(cg|cn|ci|ch|gc|hc|nc|bg|cpd)\b|\bc-?\d\b/i,
+  self_storage:/storage|mini.?warehouse|\brv\b|\bboat\b/i,
+  carwash:/car ?wash|commercial|\b(cg|ci|ch|gc|hc|cpd)\b|\bc-?\d\b/i,
+  ag:/agri|\bfarm|ranch|grove|timber|pasture|cattle|hunting|\b(ag|ar|ac|as|au|agr|asc|ae)(-?\d+)?\b|\ba-?\d\b/i,
+  investment:/./,
+  gas_cstore:/\bgas\b|c-?store|convenience|\bfuel|corner|\b(cg|ci|ch|gc|hc|cpd)\b|\bc-?\d\b/i,
+  hotel:/hotel|hospitality|motel|resort|tourist/i,
+  medical:/medical|office|clinic|\b(op|or|oc|bpo)\b/i,
+  mixed_use:/mixed|\bmu\b|\bmxd?\b|downtown/i,
+  data_center:/data cent|energy|solar|power|substation|bitcoin/i,
+  rv_mh:/\brv\b|mobile home|manufactured|\bmh\b|campground/i};
+function _bmsDefaults(){ return {q:'',src:'both',uses:[],counties:[],minAcres:'',maxAcres:'',minPrice:'',maxPrice:'',maxPpa:'',unpriced:true,noFlood:false,uc:false,days:180,sort:'newest'}; }
+function _bmsState(){ const st=_bmState(); if(!st.s) st.s={f:_bmsDefaults(),market:null,loading:false,err:'',sel:new Map(),shown:[],searchId:'',forContact:''}; return st.s; }
+const _bmsNum=v=>{ const n=parseFloat(String(v==null?'':v).replace(/[^0-9.]/g,'')); return isFinite(n)&&n>0?n:null; };
+const _bmsMoney=n=>n?'$'+Math.round(n).toLocaleString('en-US'):'';
+const _bmsAc=n=>n?(n>=100?Math.round(n).toLocaleString('en-US'):(+n).toFixed(2).replace(/\.?0+$/,''))+' ac':'';
+const _bmsKey=r=>r.src+':'+r.id;
+const _bmsHighFlood=r=>r.sfha===true || /^\s*(zone\s*)?(A|AE|AH|AO|AR|A99|V|VE)\b/i.test(String(r.floodZone||r.flood||''));
+
+function _bmElcRows(){
+  const out=[];
+  (typeof allDeals!=='undefined'&&Array.isArray(allDeals)?allDeals:[]).forEach(d=>{ try{
+    if(!d||!d.id||d.doNotMarket) return;
+    if(typeof _mrIsSellerRep==='function' && !_mrIsSellerRep(d)) return;
+    const s=typeof _mrStageOf==='function'?_mrStageOf(d):d.stage;
+    if(typeof _mrIsReportStage==='function' && !_mrIsReportStage(s)) return;
+    const uc=typeof _mrUnderContract==='function' && _mrUnderContract({stage:s});
+    const ac=_bmsNum(d.acreage!=null&&d.acreage!==''?d.acreage:d.acres);
+    const price=(typeof _llrAskingPrice==='function'?_llrAskingPrice(d):Number(d.listedPrice||d.listPrice||0))||null;
+    const text=[d.landType,d.zoning,d.futureLandUse,d.projectName,d.name,d.buyerUse,d.llrTitle,d.llrSection].filter(Boolean).join(' ');
+    out.push({src:'elc',id:d.id,title:(typeof _llrTitle==='function'?_llrTitle(d):'')||d.projectName||d.propertyAddress||'Listing',
+      street:typeof _llrStreet==='function'?_llrStreet(d):'', city:typeof _llrCity==='function'?_llrCity(d):(d.city||''),
+      county:String(d.county||'').replace(/\s*county$/i,'').trim(), acres:ac, price, pricePerAcre:price&&ac?Math.round(price/ac):null,
+      priceText:typeof _llrPriceInfo==='function'?_llrPriceInfo(d).text:'', zoning:String(d.zoning||'').replace(/^zoned\s+/i,'').trim(),
+      flood:String(d.floodZone||d.flood||'').trim(), link:typeof _llrLink==='function'?_llrLink(d):'', photo:typeof _llrPhoto==='function'?_llrPhoto(d):(d.primaryPhotoUrl||''),
+      uses:Object.keys(BM_USE_RX).filter(k=>BM_USE_RX[k].test(text)), useText:text,
+      advisor:typeof _llrAdvisors==='function'?_llrAdvisors(d).map(a=>a.name).join(', '):'', stage:s, uc,
+      seenAt:(typeof _mrListingStart==='function'?_mrListingStart(d):0)||0});
+  }catch(e){ console.warn('[bm search] deal',d&&d.id,e); } });
+  return out;
+}
+function _bmsMatch(r,f){
+  if(f.src==='elc'&&r.src!=='elc') return false; if(f.src==='market'&&r.src!=='market') return false;
+  if(r.src==='elc' && r.uc && !f.uc) return false;
+  if(r.src==='market' && +f.days && r.seenAt && r.seenAt<Date.now()-(+f.days)*864e5) return false;
+  const cs=(f.counties||[]).map(_bmCK).filter(Boolean); if(cs.length && !cs.includes(_bmCK(r.county))) return false;
+  if((f.uses||[]).length){
+    if(r.src==='market' && !r.researched){ const t=[r.title,r.propertyType,r.tags,(r.searches||[]).join(' ')].join(' '); if(!f.uses.some(k=>BM_USE_RX[k]&&BM_USE_RX[k].test(t))) return false; }
+    else if(!f.uses.some(k=>(r.uses||[]).includes(k))) return false;
+  }
+  const mn=_bmsNum(f.minAcres), mx=_bmsNum(f.maxAcres);
+  if((mn||mx) && !r.acres) return false; if(mn && r.acres<mn) return false; if(mx && r.acres>mx) return false;
+  const pn=_bmsNum(f.minPrice), px=_bmsNum(f.maxPrice), ppa=_bmsNum(f.maxPpa);
+  if(!r.price){ if(!f.unpriced) return false; }
+  else { if(pn && r.price<pn) return false; if(px && r.price>px) return false; if(ppa && r.acres && r.price/r.acres>ppa) return false; }
+  if(f.noFlood && _bmsHighFlood(r)) return false;
+  const q=String(f.q||'').trim().toLowerCase();
+  if(q){ const hay=[r.title,r.street,r.city,r.county,r.zoning,r.zoningDesc,r.flu,r.tags,r.propertyType,r.saleType,r.highlights,r.useText,r.advisor,(r.searches||[]).join(' '),r.parcel].join(' ').toLowerCase();
+    if(!q.split(/\s+/).every(w=>hay.includes(w))) return false; }
+  return true;
+}
+function _bmsSort(rows,how){
+  const by={newest:(a,b)=>(b.seenAt||0)-(a.seenAt||0), price_asc:(a,b)=>(a.price||9e15)-(b.price||9e15), price_desc:(a,b)=>(b.price||0)-(a.price||0),
+    acres_desc:(a,b)=>(b.acres||0)-(a.acres||0), acres_asc:(a,b)=>(a.acres||9e15)-(b.acres||9e15), ppa_asc:(a,b)=>((a.price&&a.acres)?a.price/a.acres:9e15)-((b.price&&b.acres)?b.price/b.acres:9e15)};
+  return rows.slice().sort((a,b)=>(by[how]||by.newest)(a,b) || (a.src==='elc'?-1:1)-(b.src==='elc'?-1:1));
+}
+async function _bmsToken(){ const u=_fbAuth&&_fbAuth.currentUser; if(!u) throw new Error('sign in again'); return u.getIdToken(); }
+async function _bmsCall(path, body){
+  const r=await fetch(BM_WORKER+path,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+(await _bmsToken())},body:JSON.stringify(body||{})});
+  const j=await r.json().catch(()=>({error:'HTTP '+r.status})); if(!r.ok||j.error) throw new Error(j.error||('HTTP '+r.status)); return j;
+}
+async function _bmsLoadMarket(force){
+  const S=_bmsState(); if(S.loading) return; if(S.market && !force) return;
+  S.loading=true; S.err='';
+  try{ const j=await _bmsCall('/search',{days:730}); S.market=(j.listings||[]).map(r=>({...r,src:'market'})); S.at=j.asOf||Date.now(); }
+  catch(e){ S.err=e.message; S.market=S.market||[]; console.warn('[bm search] load',e); }
+  finally{ S.loading=false; }
+}
+function _bmsAll(){ const S=_bmsState(); return [..._bmElcRows(), ...(S.market||[])]; }
+
+function _bmRenderSearch(){
+  const box=document.getElementById('bm-body'); if(!box) return; const S=_bmsState(); const f=S.f; const ed=_bmCanEdit(); const cfg=_bmState().cfg||{};
+  if(!S.market && !S.loading){ _bmsLoadMarket().then(()=>{ if(_bmState().sub==='search') _bmRenderSearch(); }); }
+  const saved=Array.isArray(cfg.searches)?cfg.searches:[];
+  const lists=(cfg.lists||[]).filter(l=>(l.uses||[]).length);
+  const fc=S.forContact?_bmContact(S.forContact):null;
+  const useBoxes=BM_USES.map(([k,t])=>`<label class="bm-usebox"><input type="checkbox" class="mr-check" ${f.uses.includes(k)?'checked':''} onchange="window._bmsUse('${k}',this.checked)"> ${_bmEsc(t)}</label>`).join('');
+  box.innerHTML=`<div class="mr-card bms-panel">
+    <div class="bms-top">
+      <div style="flex:1;min-width:240px"><div class="bm-list-name">🔎 Search what’s on the market now</div>
+        <div class="mr-note" style="margin:.15rem 0 0">For a buyer who calls today — a 1031 buyer, say. Searches <b>ELC’s active listings</b> and every listing the team’s <b>CoStar Daily Alerts</b> have brought into Terra. Pick the ones that fit and e-mail them in one branded e-mail.</div></div>
+      <div class="bms-saved">
+        <label class="sr-only" for="bms-saved">Saved searches</label>
+        <select id="bms-saved" class="mr-input" onchange="window._bmsOpenSaved(this.value)"><option value="">${saved.length?'💾 Saved searches ('+saved.length+')…':'💾 No saved searches yet'}</option>${saved.map(s=>{ const c=s.contactId?_bmContact(s.contactId):null; return `<option value="${_bmEsc(s.id)}" ${s.id===S.searchId?'selected':''}>${_bmEsc(s.name)}${c?' — for '+_bmEsc(_bmCName(c)):''}</option>`; }).join('')}</select>
+        ${ed?`<button type="button" class="mr-btn mr-btn-sm" onclick="window._bmsSave(this)">💾 ${S.searchId?'Update':'Save'} search</button>${S.searchId?`<button type="button" class="mr-btn mr-btn-sm" onclick="window._bmsSaveAs(this)">Save as new</button><button type="button" class="mr-btn mr-btn-sm" style="color:var(--brand-red)" onclick="window._bmsDeleteSaved(this)" aria-label="Delete this saved search">🗑</button>`:''}`:''}
+      </div>
+    </div>
+    <div class="bms-grid">
+      <label class="bms-f bms-wide">Keyword <input id="bms-q" class="mr-input" placeholder="e.g. Wesley Chapel, PD, frontage, 1031" value="${_bmEsc(f.q)}" oninput="window._bmsSetDebounced('q',this.value)"></label>
+      <label class="bms-f">Show <select class="mr-input" onchange="window._bmsSet('src',this.value)">${[['both','ELC + market listings'],['elc','ELC listings only'],['market','Market listings only']].map(([v,t])=>`<option value="${v}" ${f.src===v?'selected':''}>${t}</option>`).join('')}</select></label>
+      <label class="bms-f bms-wide">Counties <input class="mr-input" placeholder="blank = all of Florida · e.g. Pasco, Polk" value="${_bmEsc((f.counties||[]).join(', '))}" onchange="window._bmsSet('counties',this.value)"></label>
+      <label class="bms-f">Min acres <input type="number" min="0" step="0.1" class="mr-input" value="${_bmEsc(f.minAcres)}" onchange="window._bmsSet('minAcres',this.value)"></label>
+      <label class="bms-f">Max acres <input type="number" min="0" step="0.1" class="mr-input" value="${_bmEsc(f.maxAcres)}" onchange="window._bmsSet('maxAcres',this.value)"></label>
+      <label class="bms-f">Min price $ <input type="number" min="0" step="10000" class="mr-input" value="${_bmEsc(f.minPrice)}" onchange="window._bmsSet('minPrice',this.value)"></label>
+      <label class="bms-f">Max price $ <input type="number" min="0" step="10000" class="mr-input" value="${_bmEsc(f.maxPrice)}" onchange="window._bmsSet('maxPrice',this.value)"></label>
+      <label class="bms-f">Max $ / acre <input type="number" min="0" step="1000" class="mr-input" value="${_bmEsc(f.maxPpa)}" onchange="window._bmsSet('maxPpa',this.value)"></label>
+      <label class="bms-f">Market listings seen in the last <select class="mr-input" onchange="window._bmsSet('days',this.value)">${[[30,'30 days'],[60,'60 days'],[90,'90 days'],[180,'6 months'],[365,'12 months'],[0,'any time']].map(([v,t])=>`<option value="${v}" ${+f.days===v?'selected':''}>${t}</option>`).join('')}</select></label>
+      <label class="bms-f">Sort <select class="mr-input" onchange="window._bmsSet('sort',this.value)">${[['newest','Newest first'],['price_asc','Price — low to high'],['price_desc','Price — high to low'],['ppa_asc','$/acre — low to high'],['acres_desc','Acres — most first'],['acres_asc','Acres — fewest first']].map(([v,t])=>`<option value="${v}" ${f.sort===v?'selected':''}>${t}</option>`).join('')}</select></label>
+    </div>
+    <details class="bms-uses" ${f.uses.length?'open':''}><summary>Buyer uses${f.uses.length?' — '+_bmEsc(f.uses.map(_bmUseLabel).join(', ')):' — any'}</summary>
+      <div class="bm-usegrid" style="margin-top:.5rem">${useBoxes}</div>
+      <div class="mr-note" style="margin:.4rem 0 0">Market listings use Terra’s AI use tags; ELC listings are matched on their Land Type, zoning and name.</div></details>
+    <div class="mr-row" style="margin-top:.6rem;flex-wrap:wrap;gap:.4rem 1rem">
+      <label class="bms-chk"><input type="checkbox" class="mr-check" ${f.unpriced?'checked':''} onchange="window._bmsSet('unpriced',this.checked)"> Include listings with no price</label>
+      <label class="bms-chk"><input type="checkbox" class="mr-check" ${f.noFlood?'checked':''} onchange="window._bmsSet('noFlood',this.checked)"> Leave out high-risk flood zones (A / AE / V)</label>
+      <label class="bms-chk"><input type="checkbox" class="mr-check" ${f.uc?'checked':''} onchange="window._bmsSet('uc',this.checked)"> Include ELC listings under contract</label>
+      ${lists.length?`<label class="sr-only" for="bms-fromlist">Start from a buyer list</label><select id="bms-fromlist" class="mr-input" style="min-height:36px" onchange="window._bmsFromList(this.value)"><option value="">📋 Start from a buyer list…</option>${lists.map(l=>`<option value="${_bmEsc(l.id)}">${_bmEsc(l.name)}</option>`).join('')}</select>`:''}
+      <button type="button" class="mr-btn mr-btn-sm" style="margin-left:auto" onclick="window._bmsReset()">Clear filters</button>
+    </div>
+    ${S.searchId||fc?`<div class="mr-note" style="margin:.5rem 0 0">${fc?'For buyer: <b>'+_bmEsc(_bmCName(fc))+'</b>'+(fc.company?' · '+_bmEsc(fc.company):''):''}</div>`:''}
+  </div>
+  <div id="bms-results"></div>`;
+  _bmsRenderResults();
+}
+function _bmsRenderResults(){
+  const box=document.getElementById('bms-results'); if(!box) return; const S=_bmsState();
+  const all=_bmsAll(); const rows=_bmsSort(all.filter(r=>_bmsMatch(r,S.f)),S.f.sort); S.shown=rows;
+  const nElc=rows.filter(r=>r.src==='elc').length, nMkt=rows.length-nElc; const sel=S.sel.size;
+  const status=S.loading?'<span class="mr-muted" role="status">Loading market listings…</span>':S.err?`<span class="bm-err" role="alert" style="margin:0">⚠ Market listings didn’t load (${_bmEsc(S.err)}) — showing ELC listings only. <button type="button" class="mr-btn mr-btn-sm" onclick="window._bmsReload(this)">Try again</button></span>`:`<span class="mr-muted">${(S.market||[]).length.toLocaleString()} market listings in Terra · <button type="button" class="bms-link" onclick="window._bmsReload(this)">↻ refresh</button></span>`;
+  const head=`<div class="bms-bar" role="region" aria-label="Search results">
+    <div><b style="color:var(--text-1)">${rows.length} match${rows.length===1?'':'es'}</b> <span class="mr-muted">· ${nElc} ELC · ${nMkt} market</span><br>${status}</div>
+    <div class="bms-actions">
+      ${rows.length?`<button type="button" class="mr-btn mr-btn-sm" onclick="window._bmsPickTop()">☑ Select top ${Math.min(BM_PKG_MAX,rows.length)}</button>`:''}
+      ${sel?`<button type="button" class="mr-btn mr-btn-sm" onclick="window._bmsClearSel()">Clear (${sel})</button>`:''}
+      <button type="button" class="mr-btn mr-btn-sm" ${rows.length?'':'disabled'} onclick="window._bmsCsv()">⬇ CSV</button>
+      <button type="button" class="mr-btn mr-btn-teal" ${sel?'':'disabled'} onclick="window._bmsCompose()">✉️ E-mail ${sel||''} to a buyer</button>
+    </div></div>`;
+  if(!rows.length){ box.innerHTML=head+`<div class="mr-card" style="padding:1.3rem"><p class="mr-note" style="margin:0">Nothing matches these filters${S.loading?' yet':''}. Try widening the acreage or price, removing a county, or switching “seen in the last” to a longer window.</p></div>`; return; }
+  const shownMax=300;
+  box.innerHTML=head+`<div class="mr-card" style="overflow:auto"><table class="mr-table bm-table bms-table"><thead><tr><th><span class="sr-only">Select</span></th><th>Photo</th><th>Listing</th><th>Price · size</th><th>Zoning · flood</th><th>Fits</th><th></th></tr></thead><tbody>${rows.slice(0,shownMax).map((r,i)=>{
+    const k=_bmsKey(r); const on=S.sel.has(k); const ppa=r.price&&r.acres?r.price/r.acres:null;
+    const seen=r.seenAt?new Date(r.seenAt).toLocaleDateString('en-US',{month:'short',day:'numeric',year:new Date(r.seenAt).getFullYear()!==new Date().getFullYear()?'numeric':undefined}):'';
+    const age=r.seenAt?Math.round((Date.now()-r.seenAt)/864e5):null;
+    const src=r.src==='elc'?`<span class="mr-chip mr-chip-sent">ELC listing</span>${r.uc?' <span class="mr-chip mr-chip-draft">Under contract</span>':''}${r.advisor?`<div class="mr-muted">${_bmEsc(r.advisor)}</div>`:''}`
+      :`<span class="mr-chip mr-chip-new" title="Listed by another brokerage — caught by a CoStar Daily Alert">Market</span>${seen?`<div class="mr-muted ${age>90?'bms-old':''}" title="When a CoStar alert brought it into Terra — confirm it’s still available">Seen ${_bmEsc(seen)}${r.dom!=null?' · '+(r.dom+age)+' DOM':''}</div>`:''}${!r.researched?'<div class="mr-muted" title="Outside every advisor’s counties when it came in, so zoning / flood / AI uses weren’t looked up">Not researched</div>':''}`;
+    return `<tr class="${on?'bms-on':''}"><td><input type="checkbox" class="mr-check" aria-label="Select ${_bmEsc(r.title)}" ${on?'checked':''} onchange="window._bmsPick(${i},this.checked)"></td>
+      <td>${r.photo?`<img class="mr-thumb" src="${_bmEsc(r.photo)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:''}</td>
+      <td style="min-width:220px"><div style="font-weight:700">${_bmEsc(r.title)}</div><div class="mr-muted">${_bmEsc([r.street&&r.street!==r.title?r.street:'',r.city,r.county?r.county.replace(/\s*county$/i,'')+' Co.':''].filter(Boolean).join(' · '))}</div><div style="margin-top:.2rem">${src}</div></td>
+      <td style="white-space:nowrap"><div style="font-weight:700;color:var(--text-1)">${r.price?_bmsMoney(r.price):_bmEsc(r.src==='market'?(r.priceText||'Not disclosed'):'No asking price')}</div><div class="mr-muted">${_bmEsc(_bmsAc(r.acres))}${ppa?' · '+_bmsMoney(ppa)+'/ac':''}</div></td>
+      <td style="min-width:150px"><div>${_bmEsc(r.zoning||'—')}</div>${r.flood?`<div class="mr-muted ${_bmsHighFlood(r)?'bms-flood':''}">Flood ${_bmEsc(r.flood)}</div>`:''}</td>
+      <td style="min-width:150px">${(r.uses||[]).filter(k=>r.src==='market'||k!=='investment').slice(0,4).map(k=>`<span class="bm-use">${_bmEsc(_bmUseLabel(k))}</span>`).join('')||'<span class="mr-muted">—</span>'}</td>
+      <td style="white-space:nowrap">${r.link?`<a class="mr-btn mr-btn-sm" href="${_bmEsc(r.link)}" target="_blank" rel="noopener">${r.src==='elc'?'Website':'CoStar'} ↗</a>`:''}${r.src==='elc'&&typeof openPropertyDetail==='function'?` <button type="button" class="mr-btn mr-btn-sm" onclick="openPropertyDetail('${_bmEsc(r.id)}')">Card</button>`:''}</td></tr>`; }).join('')}</tbody></table>${rows.length>shownMax?`<p class="mr-note" style="padding:.6rem .9rem;margin:0">Showing the first ${shownMax} of ${rows.length} — narrow the filters to see the rest (CSV has all).</p>`:''}</div>`;
+}
+let _bmsT=null;
+window._bmsSetDebounced=function(k,v){ _bmsState().f[k]=v; _bmsState().dirty=true; clearTimeout(_bmsT); _bmsT=setTimeout(_bmsRenderResults,200); };
+window._bmsSet=function(k,v){ const S=_bmsState(); if(k==='counties') v=[...new Set(String(v||'').split(/[,;\n]/).map(x=>x.trim().replace(/\s+county$/i,'')).filter(Boolean).map(x=>x.replace(/\b([a-z])/g,c=>c.toUpperCase())))]; if(k==='days') v=+v; S.f[k]=v; S.dirty=true; _bmsRenderResults(); if(k==='counties'||k==='uses') _bmRenderSearch(); };
+window._bmsUse=function(k,on){ const f=_bmsState().f; f.uses=f.uses.filter(x=>x!==k); if(on) f.uses.push(k); _bmsState().dirty=true; _bmRenderSearch(); };
+window._bmsReset=function(){ const S=_bmsState(); S.f=_bmsDefaults(); S.searchId=''; S.forContact=''; _bmRenderSearch(); };
+window._bmsFromList=function(id){ const l=_bmFind(id); if(!l) return; const S=_bmsState(); const lf=l.filters||{};
+  S.f={..._bmsDefaults(), uses:[...(l.uses||[])], counties:[...(lf.counties||[])], minAcres:lf.minAcres||'', maxAcres:lf.maxAcres||'', maxPrice:lf.maxPrice||''}; S.searchId=''; _bmRenderSearch(); showToast('Filters set from “'+l.name+'” — adjust as needed','info'); };
+window._bmsReload=async function(btn){ const done=btn?elcBusy(btn,'…'):()=>{}; try{ await _bmsLoadMarket(true); } finally{ done(); } _bmsRenderResults(); };
+window._bmsPick=function(i,on){ const S=_bmsState(); const r=S.shown[i]; if(!r) return; const k=_bmsKey(r);
+  if(on){ if(S.sel.size>=BM_PKG_MAX){ showToast('Up to '+BM_PKG_MAX+' listings per e-mail','info'); _bmsRenderResults(); return; } S.sel.set(k,r); } else S.sel.delete(k); _bmsRenderResults(); };
+window._bmsPickTop=function(){ const S=_bmsState(); S.sel=new Map(); S.shown.slice(0,BM_PKG_MAX).forEach(r=>S.sel.set(_bmsKey(r),r)); _bmsRenderResults(); };
+window._bmsClearSel=function(){ _bmsState().sel=new Map(); _bmsRenderResults(); };
+window._bmsCsv=function(){ const rows=_bmsState().shown; const q=v=>{ const s=String(v==null?'':v); return /[",\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s; };
+  const head=['Source','Listing','Address','City','County','Acres','Price','$/Acre','Price text','Zoning','Flood','Fits','Seen','Advisor','Link'];
+  const lines=[head.join(',')].concat(rows.map(r=>[r.src==='elc'?'ELC listing'+(r.uc?' (under contract)':''):'Market',r.title,r.street,r.city,r.county,r.acres||'',r.price||'',r.price&&r.acres?Math.round(r.price/r.acres):'',r.priceText,r.zoning,r.flood,(r.uses||[]).map(_bmUseLabel).join('; '),r.seenAt?new Date(r.seenAt).toLocaleDateString('en-US'):'',r.advisor||'',r.link].map(q).join(',')));
+  const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([lines.join('\n')],{type:'text/csv'})); a.download='Listing search '+new Date().toLocaleDateString('en-CA')+'.csv'; document.body.appendChild(a); a.click(); setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); },500); };
+
+/* saved searches (private to the advisor, like their lists) */
+function _bmsSaved(){ const c=_bmState().cfg; c.searches=Array.isArray(c.searches)?c.searches:[]; return c.searches; }
+window._bmsOpenSaved=function(id){ const S=_bmsState(); if(!id){ S.searchId=''; _bmRenderSearch(); return; } const s=_bmsSaved().find(x=>x.id===id); if(!s) return;
+  S.f={..._bmsDefaults(),...(s.f||{})}; S.searchId=s.id; S.forContact=s.contactId||''; S.sel=new Map(); _bmRenderSearch(); };
+async function _bmsPromptSave(existing){
+  document.getElementById('bms-save-ov')?.remove(); const S=_bmsState();
+  return new Promise(res=>{ const ov=document.createElement('div'); ov.id='bms-save-ov'; ov.className='mr-ov fixed inset-0 flex items-center justify-center';
+    const c=S.forContact?_bmContact(S.forContact):null;
+    ov.innerHTML=`<div class="mr-modal" role="dialog" aria-modal="true" aria-label="Save search" style="width:min(460px,100%)"><div class="mr-modal-h"><h2>${existing?'Update':'Save'} search</h2><button type="button" class="mr-x" style="margin-left:auto" aria-label="Close" data-x>✕</button></div>
+      <div class="mr-modal-b"><label class="mr-lbl" for="bms-sn">Name</label><input id="bms-sn" class="mr-input" style="width:100%" value="${_bmEsc(existing?existing.name:'')}" placeholder="e.g. Smith 1031 — retail pads under $3M">
+      <label class="mr-lbl" for="bms-sc" style="margin-top:.7rem;display:block">For buyer <span style="text-transform:none;font-weight:400">— optional; they’re filled in when you e-mail from this search</span></label>
+      <input id="bms-sc" class="mr-input" style="width:100%" autocomplete="off" placeholder="Type a name, company or e-mail from the CRM" value="${_bmEsc(c?_bmCName(c):'')}"><input type="hidden" id="bms-scid" value="${_bmEsc(S.forContact||'')}"><div id="bms-sc-res" class="bm-res" role="listbox" aria-label="Matching CRM contacts"></div></div>
+      <div class="mr-modal-f"><button type="button" class="mr-btn" data-x>Cancel</button><button type="button" class="mr-btn mr-btn-teal" style="margin-left:auto" data-ok>Save</button></div></div>`;
+    const close=v=>{ ov.remove(); res(v); };
+    ov.addEventListener('click',e=>{ if(e.target===ov||e.target.hasAttribute('data-x')) close(null); if(e.target.hasAttribute('data-ok')){ const n=ov.querySelector('#bms-sn').value.trim(); if(!n){ ov.querySelector('#bms-sn').focus(); return; } close({name:n,contactId:ov.querySelector('#bms-sc').value.trim()?ov.querySelector('#bms-scid').value:''}); } });
+    ov.querySelector('#bms-sc').addEventListener('input',e=>_bmsContactSearch(e.target.value,'bms-sc-res',c2=>{ ov.querySelector('#bms-sc').value=_bmCName(c2); ov.querySelector('#bms-scid').value=c2.id; ov.querySelector('#bms-sc-res').innerHTML=''; }));
+    ov.addEventListener('keydown',e=>{ if(e.key==='Escape') close(null); });
+    document.body.appendChild(ov); setTimeout(()=>ov.querySelector('#bms-sn').focus(),30); });
+}
+window._bmsSave=async function(btn){ if(!_bmCanEdit()) return; const S=_bmsState(); const list=_bmsSaved(); const cur=list.find(x=>x.id===S.searchId);
+  const v=await _bmsPromptSave(cur); if(!v) return; const done=elcBusy(btn,'Saving…');
+  try{ const before=JSON.parse(JSON.stringify(list)); const f=JSON.parse(JSON.stringify(S.f));
+    if(cur){ Object.assign(cur,{name:v.name,contactId:v.contactId,f,updatedAt:Date.now()}); } else { const id='bs'+Date.now().toString(36); list.push({id,name:v.name,contactId:v.contactId,f,createdAt:Date.now()}); S.searchId=id; }
+    S.forContact=v.contactId; await _bmSave({searches:list}); _bmRenderSearch();
+    showUndoToast('Search “'+v.name+'” saved', async()=>{ _bmState().cfg.searches=before; if(!before.some(x=>x.id===S.searchId)) S.searchId=''; await _bmSave({searches:before},'Restored'); _bmRenderSearch(); }); }
+  catch(e){ showToast('Could not save: '+e.message,'error'); } finally{ done(); } };
+window._bmsSaveAs=function(btn){ _bmsState().searchId=''; window._bmsSave(btn); };
+window._bmsDeleteSaved=async function(btn){ const S=_bmsState(); const list=_bmsSaved(); const i=list.findIndex(x=>x.id===S.searchId); if(i<0) return; const s=list[i];
+  if(!(await elcConfirm('Delete the saved search “'+s.name+'”?',{title:'Delete saved search',okLabel:'Delete',danger:true}))) return;
+  list.splice(i,1); S.searchId='';
+  try{ await _bmSave({searches:list}); _bmRenderSearch(); showUndoToast('“'+s.name+'” deleted', async()=>{ list.splice(i,0,s); S.searchId=s.id; await _bmSave({searches:list},'Restored'); _bmRenderSearch(); }); }
+  catch(e){ list.splice(i,0,s); showToast('Could not delete: '+e.message,'error'); } };
+
+function _bmsContactSearch(q,boxId,onPick,exclude){
+  const box=document.getElementById(boxId); if(!box) return; const s=String(q||'').trim().toLowerCase(); if(s.length<2){ box.innerHTML=''; return; }
+  const ex=new Set(exclude||[]);
+  const hits=(typeof allContacts!=='undefined'?allContacts:[]).filter(c=>c&&!c._deleted&&!ex.has(c.id)&&[_bmCName(c),c.company,c.email,c.email2].join(' ').toLowerCase().includes(s)).slice(0,8);
+  box.innerHTML=hits.length?hits.map(c=>`<button type="button" role="option" class="bm-hit" data-cid="${_bmEsc(c.id)}"><b>${_bmEsc(_bmCName(c))}</b>${c.company?' · '+_bmEsc(c.company):''}<span class="mr-muted"> ${_bmEsc(c.email||c.email2||'— no e-mail')}</span>${c.buyerMatchOptOut?' <b>✕ opted out</b>':''}</button>`).join(''):`<div class="mr-muted" style="padding:.5rem .6rem">No CRM contact matches “${_bmEsc(q)}”.</div>`;
+  box.querySelectorAll('[data-cid]').forEach(b=>b.addEventListener('click',()=>onPick(_bmContact(b.getAttribute('data-cid')))));
+}
+
+/* ✉️ compose → preview → send */
+function _bmsPayload(){ const S=_bmsState(); const items=[...S.sel.values()];
+  return { order:items.map(_bmsKey), market:items.filter(r=>r.src==='market').map(r=>r.id),
+    elc:items.filter(r=>r.src==='elc').map(r=>({id:r.id,title:r.title,street:r.street,city:r.city,county:r.county,acres:r.acres,price:r.price,priceText:r.priceText,zoning:r.zoning,flood:r.flood,link:r.link,photo:r.photo,advisor:r.advisor,stage:r.stage})) }; }
+window._bmsCompose=function(){
+  const S=_bmsState(); if(!S.sel.size) return; const C=S.c={to:S.forContact?[S.forContact]:[], subject:'', note:'', html:'', recipients:[], requestId:''};
+  document.getElementById('bms-ov')?.remove();
+  const ov=document.createElement('div'); ov.id='bms-ov'; ov.className='mr-ov fixed inset-0 flex items-center justify-center';
+  ov.innerHTML=`<div class="mr-modal" role="dialog" aria-modal="true" aria-label="E-mail listings to a buyer" style="width:min(1100px,100%);height:94vh">
+    <div class="mr-modal-h"><h2>✉️ E-mail ${S.sel.size} listing${S.sel.size===1?'':'s'} to a buyer</h2><button type="button" class="mr-x" style="margin-left:auto" aria-label="Close" onclick="document.getElementById('bms-ov').remove()">✕</button></div>
+    <div class="bms-compose">
+      <div class="bms-form">
+        <div class="mr-lbl">To <span style="text-transform:none;font-weight:400">— CRM contacts; each gets their own copy</span></div>
+        <div id="bms-to" class="bm-people" style="margin:.3rem 0"></div>
+        <label class="sr-only" for="bms-toq">Add a buyer</label><input id="bms-toq" class="mr-input" style="width:100%" autocomplete="off" placeholder="＋ Add a buyer — name, company or e-mail">
+        <div id="bms-to-res" class="bm-res" role="listbox" aria-label="Matching CRM contacts"></div>
+        <label class="mr-lbl" for="bms-subj" style="margin-top:.8rem;display:block">Subject</label><input id="bms-subj" class="mr-input" style="width:100%" placeholder="${_bmEsc(S.sel.size===1?'Land opportunity: …':S.sel.size+' land listings that fit what you’re looking for')}">
+        <label class="mr-lbl" for="bms-note" style="margin-top:.8rem;display:block">Your note <span style="text-transform:none;font-weight:400">— opens the e-mail; blank = a standard line</span></label>
+        <textarea id="bms-note" class="mr-input" rows="5" style="width:100%;resize:vertical" placeholder="e.g. Great talking today. Here are the sites on the market that fit your 1031 exchange — under $3M, 5–20 acres, commercial zoning. Happy to tour any of them this week."></textarea>
+        <div class="mr-lbl" style="margin-top:.8rem">Listings, in this order</div>
+        <ol class="bms-picked">${[...S.sel.values()].map(r=>`<li>${_bmEsc(r.title)} <span class="mr-muted">· ${r.src==='elc'?'ELC':'market'}${r.price?' · '+_bmsMoney(r.price):''}</span></li>`).join('')}</ol>
+        <p class="mr-note" style="margin:.6rem 0 0">Sent from <b>${_bmEsc(_bmMyEmail())}</b>, signed from your 👤 Bio, logged on each buyer’s CRM history. Market listings carry the “ELC is not the listing broker — we’d like to represent you” note. Buyers who replied “remove” are skipped.</p>
+      </div>
+      <div class="bms-prev"><iframe id="bms-frame" title="E-mail preview" sandbox="allow-popups" style="width:100%;height:100%;border:0;background:#F2F2F2"></iframe><div id="bms-prev-msg" class="bms-prev-msg mr-muted">Click 👁 Preview to see the e-mail exactly as the buyer will.</div></div>
+    </div>
+    <div class="mr-modal-f"><span id="bms-warn" class="mr-muted" role="status"></span><button type="button" class="mr-btn" style="margin-left:auto" onclick="window._bmsPreview(this)">👁 Preview</button><button type="button" id="bms-send" class="mr-btn mr-btn-teal" onclick="window._bmsSend(this)">Send</button></div></div>`;
+  ov.addEventListener('click',e=>{ if(e.target===ov) ov.remove(); }); ov.addEventListener('keydown',e=>{ if(e.key==='Escape') ov.remove(); });
+  document.body.appendChild(ov);
+  ov.querySelector('#bms-toq').addEventListener('input',e=>_bmsContactSearch(e.target.value,'bms-to-res',c=>{ if(!C.to.includes(c.id)) C.to.push(c.id); e.target.value=''; document.getElementById('bms-to-res').innerHTML=''; _bmsDrawTo(); e.target.focus(); },C.to));
+  ['bms-subj','bms-note'].forEach(id=>ov.querySelector('#'+id).addEventListener('input',()=>{ C.html=''; }));
+  _bmsDrawTo(); setTimeout(()=>ov.querySelector(C.to.length?'#bms-note':'#bms-toq').focus(),30);
+  if(C.to.length) window._bmsPreview(null);
+};
+function _bmsDrawTo(){ const C=_bmsState().c; const box=document.getElementById('bms-to'); if(!box) return; C.html='';
+  box.innerHTML=C.to.map(id=>{ const c=_bmContact(id); const out=c&&c.buyerMatchOptOut; const noMail=c&&!c.email&&!c.email2;
+    return `<span class="bm-person ${out||noMail||!c?'bm-person-warn':''}">${_bmEsc(_bmCName(c))}${c&&c.company?` <span class="bm-co">· ${_bmEsc(c.company)}</span>`:''}${out?' <b>✕ opted out</b>':''}${noMail?' <b>no e-mail</b>':''}<button type="button" class="bm-x" aria-label="Remove ${_bmEsc(_bmCName(c))}" data-rm="${_bmEsc(id)}">✕</button></span>`; }).join('')||'<span class="mr-muted">No buyers yet.</span>';
+  box.querySelectorAll('[data-rm]').forEach(b=>b.addEventListener('click',()=>{ C.to=C.to.filter(x=>x!==b.getAttribute('data-rm')); _bmsDrawTo(); }));
+  const s=document.getElementById('bms-send'); if(s) s.textContent=C.to.length?'Send to '+C.to.length+' buyer'+(C.to.length===1?'':'s'):'Send';
+}
+function _bmsBody(mode){ const S=_bmsState(); const C=S.c; const saved=_bmsSaved().find(x=>x.id===S.searchId);
+  return {mode, ..._bmsPayload(), contactIds:C.to, subject:(document.getElementById('bms-subj')||{}).value||'', note:(document.getElementById('bms-note')||{}).value||'', searchName:saved?saved.name:'', requestId:C.requestId}; }
+window._bmsPreview=async function(btn){ const C=_bmsState().c; const done=btn?elcBusy(btn,'Building…'):()=>{}; const msg=document.getElementById('bms-prev-msg');
+  try{ const j=await _bmsCall('/package',_bmsBody('preview')); C.html=j.html; C.recipients=j.recipients||[];
+    const fr=document.getElementById('bms-frame'); if(fr) fr.srcdoc=j.html; if(msg) msg.style.display='none';
+    const skip=C.recipients.filter(r=>r.skip); const w=document.getElementById('bms-warn');
+    if(w) w.innerHTML=`<b>Subject:</b> ${_bmEsc(j.subject)}${skip.length?` · <span style="color:var(--brand-red)">⚠ Won’t send to ${_bmEsc(skip.map(r=>r.name+' ('+r.skip+')').join(', '))}</span>`:''}`; }
+  catch(e){ if(msg){ msg.style.display=''; msg.textContent='Preview failed: '+e.message; } showToast('Preview failed: '+e.message,'error'); }
+  finally{ done(); } };
+window._bmsSend=async function(btn){ const S=_bmsState(); const C=S.c;
+  if(!C.to.length){ showToast('Add at least one buyer','info'); document.getElementById('bms-toq')?.focus(); return; }
+  if(!C.html){ await window._bmsPreview(null); if(!C.html) return; }
+  const ok=C.recipients.filter(r=>!r.skip); if(!ok.length){ showToast('None of these buyers can be e-mailed — see the warning below the preview','error'); return; }
+  if(!(await elcConfirm(`Send this e-mail with ${S.sel.size} listing${S.sel.size===1?'':'s'} to ${ok.map(r=>r.name).join(', ')}?\n\nIt goes out now from ${_bmMyEmail()} and is logged on ${ok.length===1?'their':'each buyer’s'} CRM history.`,{title:'Send listings',okLabel:'Send now'}))) return;
+  C.requestId=C.requestId||('r'+Date.now().toString(36)+Math.random().toString(36).slice(2,8));
+  const done=elcBusy(btn,'Sending…');
+  try{ const j=await _bmsCall('/package',_bmsBody('send'));
+    const parts=[j.sent.length?'Sent to '+j.sent.join(', '):'', j.skipped.length?'Skipped: '+j.skipped.join('; '):'', j.failed.length?'Failed: '+j.failed.join('; '):''].filter(Boolean).join(' · ');
+    showToast(parts||'Nothing sent', j.failed.length?'error':j.sent.length?'success':'info', 9000);
+    if(j.sent.length && !j.failed.length){ document.getElementById('bms-ov')?.remove(); S.sel=new Map(); _bmsRenderResults(); } }
+  catch(e){ showToast('Could not send: '+e.message,'error',9000); }
+  finally{ done(); } };
+
+function _bmsInjectStyles(){
+  if(document.getElementById('bms-styles')) return;
+  const s=document.createElement('style'); s.id='bms-styles'; s.textContent=`
+  .bms-panel{padding:1rem 1.1rem;margin-bottom:.8rem}
+  .bms-top{display:flex;gap:.8rem;align-items:flex-start;flex-wrap:wrap;margin-bottom:.7rem}
+  .bms-saved{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap}.bms-saved select{min-height:36px;max-width:300px}
+  .bms-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:.55rem .7rem}
+  .bms-f{display:flex;flex-direction:column;gap:.2rem;font-size:.74rem;font-weight:700;color:var(--text-2)}.bms-f .mr-input{min-height:36px;font-weight:400}
+  .bms-wide{grid-column:span 2}
+  .bms-uses{margin-top:.7rem;font-size:.82rem}.bms-uses summary{cursor:pointer;font-weight:700;color:var(--text-1);min-height:32px;display:flex;align-items:center}
+  .bms-chk{display:inline-flex;gap:.4rem;align-items:center;font-size:.82rem;color:var(--text-2);cursor:pointer;min-height:36px}
+  .bms-bar{display:flex;gap:.8rem;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:.5rem .2rem .7rem;position:sticky;top:0;z-index:2;background:var(--bg-0,var(--bg,#fff))}
+  .bms-actions{display:flex;gap:.4rem;flex-wrap:wrap;align-items:center}
+  .bms-link{border:0;background:none;color:var(--brand-teal);font-weight:700;cursor:pointer;padding:0;font-size:inherit}
+  .bms-table tr.bms-on td{background:rgba(84,196,203,.12)}
+  .bms-old{color:#b45309!important}html.dark .bms-old{color:#fbbf24!important}
+  .bms-flood{color:#b91c1c!important}html.dark .bms-flood{color:#fca5a5!important}
+  .bms-compose{flex:1;display:grid;grid-template-columns:minmax(300px,400px) 1fr;min-height:0}
+  .bms-form{padding:1rem 1.1rem;overflow:auto;border-right:1px solid var(--border)}
+  .bms-prev{position:relative;min-height:0}.bms-prev-msg{position:absolute;top:45%;left:0;right:0;text-align:center;padding:0 2rem}
+  #bms-note{font-family:inherit;font-size:.9rem;line-height:1.45}
+  .bms-picked{margin:.3rem 0 0 1.1rem;padding:0;font-size:.82rem;color:var(--text-1)}.bms-picked li{margin:.15rem 0}
+  .bms-chk input:focus-visible,.bms-link:focus-visible,.bms-uses summary:focus-visible{outline:2px solid var(--brand-teal);outline-offset:2px}
+  @media(max-width:767px){.bms-wide{grid-column:span 1}.bms-compose{grid-template-columns:1fr;overflow:auto}.bms-form{border-right:0;border-bottom:1px solid var(--border)}.bms-prev{height:70vh}.bms-bar{position:static}}
+  `; document.head.appendChild(s);
+}
 
 function _bmInjectStyles(){
   if(document.getElementById('bm-styles')) return;
