@@ -1933,6 +1933,7 @@ html.dark .mw-pre{background:rgba(255,255,255,.04);color:var(--text-2,#d1d5db)}
       <button id="pdw-ext-btn" onclick="" style="background:#eff6ff;border:none;border-radius:8px;padding:.4rem .8rem;font-size:.8rem;font-weight:600;color:#2563eb;cursor:pointer;display:none">📋 Extension</button>
       <button id="pdw-prop-btn" type="button" onclick="" title="Build the Broker Opinion of Value &amp; Marketing Proposal for this owner (runs Site Research and fills blank card fields)" style="background:#fdeced;border:none;border-radius:8px;padding:.4rem .8rem;font-size:.8rem;font-weight:600;color:#b3141c;cursor:pointer;white-space:nowrap;display:none">📝 Proposal</button><!-- PROPGEN-20261119 -->
       <button id="pdw-om-btn" type="button" onclick="" title="Run Site Research on this property, fill any blank card fields, and build the Offering Memorandum" style="background:#e6f7f6;border:none;border-radius:8px;padding:.4rem .8rem;font-size:.8rem;font-weight:600;color:#047a72;cursor:pointer;white-space:nowrap">📋 Generate OM</button><!-- OMCARD-20261119 -->
+      <button id="pdw-comps-btn" type="button" onclick="">📊 Comps</button><!-- CARDCOMPS-20261210 -->
       <button id="pdw-nb-btn" type="button" onclick="" title="Find the owners around this listing and mail them a Just Listed postcard (🧭 Prospecting)" style="background:#fdeced;border:none;border-radius:8px;padding:.4rem .8rem;font-size:.8rem;font-weight:600;color:#b3141c;cursor:pointer;white-space:nowrap;display:none">🏘 Mail neighbors</button><!-- NEIGHBOR-20261124 -->
       <button id="pdw-edit-btn" onclick="" style="background:#f3f4f6;border:none;border-radius:8px;padding:.4rem .8rem;font-size:.8rem;font-weight:600;color:#374151;cursor:pointer">✏️ Edit</button>
       <button onclick="requestClosePropertyDetail()" aria-label="Close" title="Close (Esc)" style="background:none;border:none;font-size:1.4rem;color:#6b7280;cursor:pointer;line-height:1;width:2.5rem;height:2.5rem;display:flex;align-items:center;justify-content:center;border-radius:9999px;transition:background .15s,color .15s" onmouseover="this.style.background='#f3f4f6';this.style.color='#111827'" onmouseout="this.style.background='none';this.style.color='#6b7280'">&times;</button>
@@ -22467,8 +22468,10 @@ async function _valGenerateProposal(opts){
     if(!(opts && opts.saved) && saved && saved.draftId && window._draftNewestState) saved = await window._draftNewestState(saved.draftId, saved);   // SRSAVE-20261125: an autosave newer than the card copy wins
     // PROPCOMPS-20261203 — recorded land sales near the site (FDOR roll). New proposals only: a saved one keeps exactly the comps it was saved with.
     const compBox={res:null, pending:false}; let compsP=null;
-    const _srPick=(!opts && !saved && site.center && window._srCompsForProposal) ? window._srCompsForProposal(site.center) : null;   // SRCOMPS-20261210 — the comps ticked in 📊 Run Comps
-    if(_srPick){ compBox.res=_srPick; _omStep(win,'Using the '+_srPick.picks.length+' comps you picked…'); }
+    const _srList=!site.center ? null : (opts ? ((opts.deal && window._srCompsForDeal) ? window._srCompsForDeal(opts.deal, site.center) : null)   // CARDCOMPS-20261210 — the card's 📊 Comps
+      : ((!saved && window._srCompsForProposal) ? window._srCompsForProposal(site.center) : null));   // SRCOMPS-20261210 — the comps ticked in 📊 Run Comps
+    const _srPick=(_srList && (saved || _srList.picks.length)) ? _srList : null;   // a saved proposal keeps its page comps; the list still fills its pick list
+    if(_srPick){ compBox.res=_srPick; if(!saved) _omStep(win,'Using the '+_srPick.picks.length+' comps you picked…'); }
     else if(!saved && site.center){
       const _cIds=((site.poly&&Array.isArray(site.poly.ids)&&site.poly.ids.length)?site.poly.ids:[p.parcelId, cp.parcelId, parcel]).filter(Boolean);
       compBox.pending=true;
@@ -24151,11 +24154,21 @@ window._srDeleteRun = async function(id){
      the editor's "Add a recorded sale" list. A proposal saved earlier keeps its own comps (unchanged rule).
    • The picks + list are saved on the 🗂 Saved research run (when the person who ran it is signed in) and come back
      when it is reopened. A run at a different site clears them.
+   CARDCOMPS-20261210 — Ryan (2026-12-10): "can you also add a similar button like this on all the cards, so we can run comps for
+   any project we are working on?"
+   • 📊 Comps on every property card's header (any stage, DO NOT MARKET too — comps are internal). Same search and the same
+     window; the site comes from the card's pin, parcel IDs (assemblages total) or address, acreage / zoning from the card.
+   • Picks are saved on the card (deal.compsPick: picks + the best 40 of the list) and reopen without a new search.
+     📝 Proposal from that card uses them; a card proposal that was already saved keeps its page comps but gets the
+     card's list in its "Add a recorded sale" pick list.
+   • Each card and the tab keep their own list (_srcUI.S = the list on screen; window._srComps = the tab's; _srcByDeal = cards').
    ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════ */
 const _SRC={MAX:4, MIN:3, NEAR:0.5, POOL:80};
 const _SRC_LBL={elc:'ELC Comps tab', fdor:'DOR roll', mapwise:'MapWise', manual:'Your comp'};
-const _srcUI={src:{elc:true, fdor:true, mapwise:true}, dist:0, yrs:0, arms:false, sort:'best', map:null, layer:null, fitted:false, mwWide:false, searching:false, zq:false, tok:0, msg:''};
+const _srcUI={src:{elc:true, fdor:true, mapwise:true}, dist:0, yrs:0, arms:false, sort:'best', map:null, layer:null, fitted:false, zq:false, msg:'', S:null, ctx:null};   // S = the list on screen; ctx {type:'tab'} | {type:'deal', dealId}
 window._srComps=window._srComps||null;
+const _srcByDeal={};   // CARDCOMPS-20261210 — this session's card lists, by deal id
+const _SRC_DEAL_POOL=40;
 
 function _srcE(s){ return String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function _srcVal(id){ return ((document.getElementById(id)||{}).value||'').trim(); }
@@ -24184,7 +24197,7 @@ function _srcDupe(p, c){
   return p.price>0 && c.price>0 && Math.abs(p.price-c.price)<=Math.max(1, c.price*0.01) && String(p.date).slice(-4)===String(c.date).slice(-4)
     && p.lat!=null && c.lat!=null && Math.abs(p.lat-c.lat)<0.008 && Math.abs(p.lon-c.lon)<0.008;
 }
-function _srcPicks(S){ S=S||window._srComps; if(!S || !Array.isArray(S.pool)) return []; return (S.pick||[]).map(k=>S.pool.find(c=>_srcIdent(c)===k)).filter(Boolean); }
+function _srcPicks(S){ if(!S || !Array.isArray(S.pool)) return []; return (S.pick||[]).map(k=>S.pool.find(c=>_srcIdent(c)===k)).filter(Boolean); }
 // Firestore takes no undefined and no helper flags.
 function _srcSlim(c){
   const n=v=>(v==null||v===''||!isFinite(Number(v)))?null:Number(v);
@@ -24194,14 +24207,37 @@ function _srcSlim(c){
 // ── the button next to 🔍 Run Research ──
 function _srcBtn(){
   const b=document.getElementById('val-comps-btn'); if(!b) return;
-  const S=window._srComps, n=_srcPicks(S).length;
-  b.textContent=_srcUI.searching ? '⏳ Finding comps…' : (S && S.pool && S.pool.length ? '📊 Comps · '+n+' picked' : '📊 Run Comps');
-  b.setAttribute('aria-label', _srcUI.searching ? 'Finding comps — open the comp list' : (S && S.pool && S.pool.length ? 'Comps — '+n+' picked for the proposal. Open the comp list' : 'Run Comps — find recorded land sales that match this parcel'));
+  const S=window._srComps, n=_srcPicks(S).length, busy=!!(S && S.searching);
+  b.textContent=busy ? '⏳ Finding comps…' : (S && S.pool && S.pool.length ? '📊 Comps · '+n+' picked' : '📊 Run Comps');
+  b.setAttribute('aria-label', busy ? 'Finding comps — open the comp list' : (S && S.pool && S.pool.length ? 'Comps — '+n+' picked for the proposal. Open the comp list' : 'Run Comps — find recorded land sales that match this parcel'));
+  _srcCardBtn();
 }
+// CARDCOMPS-20261210 — the card header button (#pdw-comps-btn) for the card that is open.
+function _srcDealList(deal){
+  if(!deal) return null;
+  const live=_srcByDeal[deal.id]; if(live) return live;
+  const c=deal.compsPick;
+  if(c && Array.isArray(c.pool) && c.center && c.center.lat!=null){
+    const pool=c.pool.map(x=>Object.assign({}, x));
+    return (_srcByDeal[deal.id]={pt:c.center, center:c.center, acres:c.acres!=null?c.acres:null, zoning:c.zoning||'', label:c.label||deal.projectName||'', county:deal.county||'',
+      typed:(c.typed||[]).slice(), ids:(c.ids||[]).slice(), pool, pick:(c.pick||[]).filter(k=>pool.some(x=>_srcIdent(x)===k)), radius:c.radius||0, counts:c.counts||{}, at:c.at||0, dealId:deal.id, saved:true});
+  }
+  return null;
+}
+function _srcDealPool(){ return [].concat(typeof allDeals!=='undefined'?allDeals:[], typeof allDealsCompany!=='undefined'?allDealsCompany:[]).filter(Boolean); }
+function _srcCardBtn(){
+  const b=document.getElementById('pdw-comps-btn'); if(!b || b.disabled) return;
+  const id=b.dataset.deal; if(!id) return;
+  const deal=_srcDealPool().find(x=>x && x.id===id), S=_srcDealList(deal), n=_srcPicks(S).length;
+  b.textContent=(S && S.searching) ? '⏳ Comps…' : (S && S.pool && S.pool.length ? '📊 Comps · '+n : '📊 Comps');
+  b.title=(S && S.pool && S.pool.length) ? (n+' comp'+(n===1?'':'s')+' picked for this property — open the comp list') : 'Run Comps — every recorded land sale that matches this property (ELC Comps tab + DOR roll; MapWise on a click). Pick 3–4 for the 📝 Proposal.';
+  b.setAttribute('aria-label', b.title);
+}
+window._srcCardLabel=function(btn, deal){ if(!btn || !deal) return; btn.dataset.deal=deal.id; _srcCardBtn(); };
 
 async function _valRunComps(opts){
   opts=(opts && typeof opts==='object') ? opts : {};
-  if(_srcUI.searching){ _srcOpen(); return; }
+  if(window._srComps && window._srComps.searching){ _srcUI.S=window._srComps; _srcUI.ctx={type:'tab'}; _srcOpen(); return; }
   if(window._valNormalizeParcels) try{ window._valNormalizeParcels(); }catch(e){}
   const county=_srcVal('val-county'), address=_srcVal('val-address');
   const ids=((typeof window._valParcelList==='function') ? window._valParcelList() : [_srcVal('val-parcel')]).filter(Boolean);
@@ -24209,14 +24245,12 @@ async function _valRunComps(opts){
   if(!ids.length && !address && !pinned){ showToast('Enter a parcel ID or address — or click the parcel on the map — then 📊 Run Comps.','error'); return; }
   const btn=document.getElementById('val-comps-btn');
   const restore=(typeof elcBusy==='function' && btn) ? elcBusy(btn,'Finding the parcel…') : null;
-  const tok=++_srcUI.tok;
   try{
     const pt=await _omResolvePoint(address, ids.join(', '), county, null);
     if(!pt || pt.lat==null) throw new Error('Could not find this site on the map — check the parcel ID or address, or click the parcel on the map.');
     const S0=window._srComps;
-    if(!opts.fresh && S0 && Array.isArray(S0.pool) && S0.pool.length && _srcSameSite(S0, pt, ids)){ if(restore) restore(); _srcBtn(); _srcOpen(); return; }
+    if(!opts.fresh && S0 && Array.isArray(S0.pool) && S0.pool.length && _srcSameSite(S0, pt, ids)){ if(restore) restore(); _srcUI.S=S0; _srcUI.ctx={type:'tab'}; _srcBtn(); _srcOpen(); return; }
     const poly=await Promise.race([Promise.resolve(_omParcelSet(pt, address, ids)).catch(()=>null), new Promise(r=>setTimeout(()=>r(null), 25000))]);
-    if(tok!==_srcUI.tok) return;
     const center=(poly && Array.isArray(poly.centroid)) ? {lat:poly.centroid[1], lon:poly.centroid[0]} : {lat:pt.lat, lon:pt.lon};
     const conf=window._valConfirmed, d=window._valLastResult;
     const same=!!(conf && conf.lat!=null && _srcNear(center, conf, _SRC.NEAR));
@@ -24226,39 +24260,76 @@ async function _valRunComps(opts){
     const zCode=same ? ((conf.cityZoning && !conf.cityZoning._noAnswer && conf.cityZoning.code) || (conf.zoning && conf.zoning.code) || p.zoning || '') : '';
     const exIds=((poly && Array.isArray(poly.ids) && poly.ids.length) ? poly.ids : ids).concat([p.parcelId, cp.parcelId]).filter(Boolean);
     const label=address ? address.split(',')[0].trim() : (ids.length ? ('Parcel '+ids[0]+(ids.length>1 ? ' + '+(ids.length-1)+' more' : '')) : 'Pinned site');
-    window._srComps={pt:{lat:+pt.lat, lon:+pt.lon}, center:{lat:+(+center.lat).toFixed(6), lon:+(+center.lon).toFixed(6)}, acres, zoning:String(zCode||''), typed:ids.map(_pcNorm).filter(Boolean), ids:exIds,
+    const S=window._srComps={pt:{lat:+pt.lat, lon:+pt.lon}, center:{lat:+(+center.lat).toFixed(6), lon:+(+center.lon).toFixed(6)}, acres, zoning:String(zCode||''), typed:ids.map(_pcNorm).filter(Boolean), ids:exIds,
       label, county, pool:[], pick:[], radius:0, counts:{}, failed:false, at:Date.now(), runId:''};
-    _srcUI.mwWide=false; _srcUI.fitted=false; _srcUI.msg='';
     if(restore) restore();
-    _srcUI.searching=true; _srcBtn(); _srcOpen();
-    let res;
-    try{ res=await _propFindComps(center, acres, {excludeIds:exIds, all:true, zoning:false}); }
-    catch(e){ console.warn('[SRCOMPS] search failed', e); res={pool:[], failed:true}; }
-    if(tok!==_srcUI.tok) return;
-    const S=window._srComps;
-    S.pool=(res.pool||[]).slice(0, _SRC.POOL); S.radius=res.radius||0; S.counts=Object.assign({}, res.counts||{}); S.failed=!!res.failed; S.rollFailed=!!res.rollFailed;
-    S.pick=S.pool.slice(0, _SRC.MIN).map(_srcIdent);
-    _srcUI.searching=false; _srcBtn(); _srcPaint(); _srcZoneFill();
+    _srcUI.S=S; _srcUI.ctx={type:'tab'};
+    await _srcSearch(S);
   }catch(e){
-    if(tok===_srcUI.tok){ _srcUI.searching=false; }
     if(restore) try{ restore(); }catch(_){}
     _srcBtn(); _srcPaint();
     showToast((e && e.message) || String(e), 'error');
   }
 }
+// The wide comp search into one list (tab or card). The window repaints only if that list is still on screen.
+async function _srcSearch(S){
+  S.searching=true; S.mwWide=false; _srcUI.fitted=false; _srcUI.msg='';
+  _srcBtn(); if(_srcUI.S===S) _srcOpen();
+  let res;
+  try{ res=await _propFindComps(S.center, S.acres, {excludeIds:S.ids||[], all:true, zoning:false}); }
+  catch(e){ console.warn('[SRCOMPS] search failed', e); res={pool:[], failed:true}; }
+  S.pool=(res.pool||[]).slice(0, _SRC.POOL); S.radius=res.radius||0; S.counts=Object.assign({}, res.counts||{}); S.failed=!!res.failed; S.rollFailed=!!res.rollFailed;
+  S.pick=S.pool.slice(0, _SRC.MIN).map(_srcIdent); S.at=Date.now(); S.searching=false;
+  _srcBtn(); if(_srcUI.S===S){ _srcPaint(); _srcZoneFill(); }
+}
 window._valRunComps=_valRunComps;
+
+// CARDCOMPS-20261210 — 📊 Comps on a property card.
+async function _dealRunComps(dealId, btn, opts){
+  opts=(opts && typeof opts==='object') ? opts : {};
+  const deal=_srcDealPool().find(x=>x && x.id===dealId);
+  if(!deal){ showToast('Property not found.','error'); return; }
+  const have=_srcDealList(deal);
+  if(have && (have.searching || (!opts.fresh && have.pool && have.pool.length))){ _srcUI.S=have; _srcUI.ctx={type:'deal', dealId}; _srcUI.fitted=false; _srcOpen(); return; }
+  const address=String(deal.propertyAddress||'').trim();
+  const ids=((typeof _asmSplit==='function') ? _asmSplit((Array.isArray(deal.parcelRaw)&&deal.parcelRaw.length) ? deal.parcelRaw : [deal.folioNumber]) : [deal.folioNumber]).map(x=>String(x||'').trim()).filter(Boolean);
+  const hasPin=typeof deal.geoLat==='number' && typeof deal.geoLng==='number' && (!address || deal.geoAddr===address);
+  if(!address && !ids.length && !hasPin){ await elcAlert('Add an address or a parcel ID to this card first, then run comps.'); return; }
+  const restore=(typeof elcBusy==='function' && btn) ? elcBusy(btn,'Finding the parcel…') : null;
+  try{
+    const county=String(deal.county||'').trim().replace(/\s+county$/i,'');
+    const cardConf=hasPin ? {lat:deal.geoLat, lon:deal.geoLng, __card:true} : {__card:true};   // never the Site Research tab's pin
+    const pt=await _omResolvePoint(address, ids.join(', '), county, cardConf);
+    if(!pt || pt.lat==null) throw new Error('Could not find this property on the map — check the card\'s address or parcel ID.');
+    const poly=await Promise.race([Promise.resolve(_omParcelSet(pt, address, ids)).catch(()=>null), new Promise(r=>setTimeout(()=>r(null), 25000))]);
+    const center=(poly && Array.isArray(poly.centroid)) ? {lat:poly.centroid[1], lon:poly.centroid[0]} : {lat:pt.lat, lon:pt.lon};
+    const cardAc=parseFloat(String(deal.acreage||deal.acres||'').replace(/,/g,''));
+    const acres=(poly && poly.count>1 && poly.acres>0) ? +poly.acres.toFixed(2) : ((cardAc>0) ? cardAc : ((poly && poly.acres>0) ? +poly.acres.toFixed(2) : null));
+    const exIds=((poly && Array.isArray(poly.ids) && poly.ids.length) ? poly.ids : []).concat(ids).filter(Boolean);
+    const S=_srcByDeal[deal.id]={pt:{lat:+pt.lat, lon:+pt.lon}, center:{lat:+(+center.lat).toFixed(6), lon:+(+center.lon).toFixed(6)}, acres, zoning:String(deal.zoning||'').trim(), typed:ids.map(_pcNorm).filter(Boolean), ids:exIds,
+      label:deal.projectName||address||('Parcel '+(ids[0]||'')), county, pool:[], pick:[], radius:0, counts:{}, failed:false, at:Date.now(), dealId:deal.id};
+    if(restore) restore();
+    _srcUI.S=S; _srcUI.ctx={type:'deal', dealId:deal.id};
+    await _srcSearch(S);
+  }catch(e){
+    if(restore) try{ restore(); }catch(_){}
+    _srcBtn();
+    showToast((e && e.message) || String(e), 'error');
+  }
+}
+window._dealRunComps=_dealRunComps;
 
 // ── zoning behind the list (comps from the roll / MapWise carry none) ──
 async function _srcZoneFill(){
   if(_srcUI.zq) return; _srcUI.zq=true;
-  const S=window._srComps;
+  const S=_srcUI.S;
   try{
     if(!S || !Array.isArray(S.pool)) return;
     let n=0;
     const next=()=>{ const picked=new Set(S.pick||[]); const left=S.pool.filter(c=>!c.zoning && !c._zt && c.lat!=null && c.src!=='manual');
       left.sort((a,b)=>(picked.has(_srcIdent(b))?1:0)-(picked.has(_srcIdent(a))?1:0)); return left[0]; };
     const worker=async()=>{ for(;;){
-      if(window._srComps!==S || n>=60) return;
+      if(_srcUI.S!==S || !document.getElementById('src-ov') || n>=60) return;
       const c=next(); if(!c) return; c._zt=1; n++;
       let z=''; try{ z=await Promise.race([_propCompZoning(c.lat, c.lon), new Promise(r=>setTimeout(()=>r(''), 15000))]); }catch(e){}
       if(z) c.zoning=z; else c._zfail=1;
@@ -24276,7 +24347,7 @@ function _srcCell(c){
 // ── the comp list window ──
 function _srcClose(){
   const ov=document.getElementById('src-ov'); if(ov) ov.remove();
-  if(_srcUI.map){ try{ _srcUI.map.remove(); }catch(e){} _srcUI.map=null; _srcUI.layer=null; }
+  if(_srcUI.map){ try{ _srcUI.map.stop(); _srcUI.map.off(); _srcUI.map.remove(); }catch(e){} _srcUI.map=null; _srcUI.layer=null; }
   _srcBtn();
   const b=document.getElementById('val-comps-btn'); if(b) try{ b.focus(); }catch(e){}
 }
@@ -24324,8 +24395,8 @@ function _srcOpen(){
     ov.querySelector('#src-arms').addEventListener('change', e=>{ _srcUI.arms=!!e.target.checked; _srcPaint(); });
     ov.querySelector('#src-sort').addEventListener('change', e=>{ _srcUI.sort=e.target.value||'best'; _srcPaint(); });
     ov.querySelector('#src-mw').addEventListener('click', e=>_srcMapwise(e.currentTarget));
-    ov.querySelector('#src-again').addEventListener('click', ()=>{ _valRunComps({fresh:true}); });
-    ov.querySelector('#src-clear').addEventListener('click', ()=>{ const S=window._srComps; if(!S) return; const was=(S.pick||[]).slice(); S.pick=[]; _srcPaint(); _srcBtn();
+    ov.querySelector('#src-again').addEventListener('click', ()=>{ const c=_srcUI.ctx||{}; if(c.type==='deal') _dealRunComps(c.dealId, null, {fresh:true}); else _valRunComps({fresh:true}); });
+    ov.querySelector('#src-clear').addEventListener('click', ()=>{ const S=_srcUI.S; if(!S) return; const was=(S.pick||[]).slice(); S.pick=[]; _srcPaint(); _srcBtn();
       if(was.length && typeof showUndoToast==='function') showUndoToast('Picks cleared.', ()=>{ S.pick=was; _srcPaint(); _srcBtn(); }, 8000); });
     ov.querySelector('#src-use').addEventListener('click', ()=>_srcUse(false));
     ov.querySelector('#src-prop').addEventListener('click', ()=>_srcUse(true));
@@ -24338,7 +24409,7 @@ function _srcOpen(){
 }
 
 function _srcToggle(k){
-  const S=window._srComps; if(!S) return;
+  const S=_srcUI.S; if(!S || S.searching) return;
   S.pick=S.pick||[];
   const i=S.pick.indexOf(k);
   if(i>=0) S.pick.splice(i,1);
@@ -24373,16 +24444,16 @@ function _srcRows(S){
 
 function _srcPaint(){
   const ov=document.getElementById('src-ov'); if(!ov) return;
-  const S=window._srComps, $=id=>ov.querySelector('#'+id);
+  const S=_srcUI.S, $=id=>ov.querySelector('#'+id);
   const sub=$('src-sub'), tb=$('src-rows'), cnt=$('src-count');
-  const searching=_srcUI.searching;
+  const searching=!!(S && S.searching);
   const ae=document.activeElement, focusK=(ae && ae.matches && ae.matches('#src-rows input[data-k]')) ? ae.dataset.k : null, tw=ov.querySelector('.src-tw'), keepTop=tw?tw.scrollTop:0;
   if(S){
     const bits=[S.label, S.acres>0 ? _srcAc(S.acres)+' ac' : 'acreage unknown', S.zoning ? 'zoned '+S.zoning : ''].filter(Boolean);
     sub.textContent=bits.join(' · ');
   } else sub.textContent='';
   ['src-mw','src-again','src-clear','src-use','src-prop'].forEach(id=>{ const b=$(id); if(b) b.disabled=searching || !S; });
-  const mw=$('src-mw'); if(mw && !mw.dataset.busy) mw.textContent=_srcUI.mwWide ? '📊 Widen MapWise to 3 mi · ≈ $0.06 / record' : '📊 MapWise sales · ≈ $0.06 / record';
+  const mw=$('src-mw'); if(mw && !mw.dataset.busy) mw.textContent=(S && S.mwWide) ? '📊 Widen MapWise to 3 mi · ≈ $0.06 / record' : '📊 MapWise sales · ≈ $0.06 / record';
   tb.innerHTML='';
   if(searching || !S){
     tb.innerHTML=`<tr><td colspan="9" class="src-empty">⏳ Searching the ELC Comps tab and the Florida DOR parcel roll for every land sale that matches this site — this can take up to a minute…</td></tr>`;
@@ -24418,9 +24489,11 @@ function _srcPaint(){
   const use=$('src-use'), prop=$('src-prop');
   if(use) use.textContent=picked.length ? '✅ Use these '+picked.length : '✅ Use these comps';
   if(use) use.disabled=picked.length<need;
-  const conf=window._valConfirmed, ready=!!(window._valLastResult && conf && conf.lat!=null && _srcNear(S.center, conf, _SRC.NEAR));
+  const ctx=_srcUI.ctx||{}, conf=window._valConfirmed;
+  const deal=ctx.type==='deal' ? _srcDealPool().find(x=>x && x.id===ctx.dealId) : null;
+  const ready=deal ? !!(window._propStageOk && window._propStageOk(deal)) : !!(window._valLastResult && conf && conf.lat!=null && _srcNear(S.center, conf, _SRC.NEAR));
   if(prop){ prop.style.display=ready?'':'none'; prop.disabled=picked.length<need; }
-  if(use) use.title=ready ? 'Keep these picks for 📝 Proposal' : 'Keep these picks — 🔍 Run Research, then 📝 Proposal puts them on its Comparable Sales page';
+  if(use) use.title=deal ? 'Save these picks on the card — 📝 Proposal on this card puts them on its Comparable Sales page' : (ready ? 'Keep these picks for 📝 Proposal' : 'Keep these picks — 🔍 Run Research, then 📝 Proposal puts them on its Comparable Sales page');
   _srcMap(S, picked, rest);
 }
 
@@ -24429,7 +24502,7 @@ function _srcMap(S, picked, rest){
   if(!el || typeof L==='undefined') { if(el) el.style.display='none'; return; }
   if(!_srcUI.map){
     try{
-      _srcUI.map=L.map(el, {zoomControl:true, attributionControl:false});
+      _srcUI.map=L.map(el, {zoomControl:true, attributionControl:false, zoomAnimation:false, fadeAnimation:false, markerZoomAnimation:false});   // no animation left running when the window closes
       L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {maxZoom:19}).addTo(_srcUI.map);
       L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', {maxZoom:19, opacity:.85}).addTo(_srcUI.map);
       _srcUI.layer=L.layerGroup().addTo(_srcUI.map);
@@ -24449,41 +24522,41 @@ function _srcMap(S, picked, rest){
     m.bindTooltip(_srcE(c.address)+'<br>'+_srcE(c.date)+' · '+_srcAc(c.acres)+' ac · '+_srcMoney(c.price), {direction:'top'});
     m.on('click', ()=>_srcToggle(_srcIdent(c))); });
   L.marker([S.center.lat, S.center.lon], {icon:L.divIcon({className:'src-star', html:'<span>★</span>', iconSize:[30,30], iconAnchor:[15,15]}), zIndexOffset:1000, keyboard:false}).addTo(lay).bindTooltip('Subject site', {direction:'top'});
-  if(!_srcUI.fitted && !_srcUI.searching){
+  if(!_srcUI.fitted && !S.searching){
     _srcUI.fitted=true;
     try{ if(pts.length>1) map.fitBounds(L.latLngBounds(pts).pad(0.12), {maxZoom:15}); else map.setView(pts[0], 14); }catch(e){}
-  } else if(_srcUI.searching){ try{ map.setView(pts[0], 13); }catch(e){} }
+  } else if(S.searching){ try{ map.setView(pts[0], 13); }catch(e){} }
 }
 
 async function _srcMapwise(btn){
-  const S=window._srComps; if(!S || _srcUI.searching) return;
+  const S=_srcUI.S; if(!S || S.searching) return;
   btn.dataset.busy='1'; btn.disabled=true; btn.textContent='Asking MapWise…';
   try{
-    const r=await _propMapwiseComps(S.center, S.acres, {wide:_srcUI.mwWide, excludeIds:S.ids||[]});
+    const r=await _propMapwiseComps(S.center, S.acres, {wide:!!S.mwWide, excludeIds:S.ids||[]});
     let n=0;
     (r.comps||[]).forEach(c=>{ if(!S.pool.some(p=>_srcIdent(p)===_srcIdent(c) || _srcDupe(p,c))){ S.pool.push(c); n++; } });
     S.counts=Object.assign({}, S.counts, {mapwise:((S.counts&&S.counts.mapwise)||0)+n});
     _srcUI.src.mapwise=true; const chip=document.querySelector('#src-ov .src-chip[data-src="mapwise"]'); if(chip) chip.setAttribute('aria-pressed','true');
     showToast(r.total ? ('MapWise: '+r.total+' land sale'+(r.total>1?'s':'')+' within '+r.radius+' mi, last '+r.months+' months'+(r.cached?' (already paid for — no new charge)':'')+'. '+(n?n+' added to the list.':'All of them were already in the list.')) : ('MapWise found no land sales within '+r.radius+' mi in the last '+r.months+' months.'), 'success');
-    if(!_srcUI.mwWide && (r.total||0)<5) _srcUI.mwWide=true;
-    _srcZoneFill();
+    if(!S.mwWide && (r.total||0)<5) S.mwWide=true;
+    if(_srcUI.S===S) _srcZoneFill();
   }catch(e){ showToast('MapWise: '+((e&&e.message)||e), 'error'); }
   finally{ delete btn.dataset.busy; btn.disabled=false; _srcPaint(); }
 }
 
 // ✅ Use these / 📝 Proposal with these
 function _srcUse(andBuild){
-  const S=window._srComps; if(!S) return;
+  const S=_srcUI.S, ctx=_srcUI.ctx||{}; if(!S || S.searching) return;
   const picks=_srcPicks(S), need=Math.min(_SRC.MIN, S.pool.length);
   if(picks.length<need){ _srcUI.msg='Pick at least '+need+' comps.'; _srcPaint(); setTimeout(()=>{ _srcUI.msg=''; _srcPaint(); }, 2500); return; }
   _srcClose();
-  if(andBuild){ _valGenerateProposal(); }   // synchronous call so the proposal window is not pop-up blocked
-  else showToast(picks.length+' comp'+(picks.length>1?'s':'')+' kept — 📝 Proposal puts them on its Comparable Sales page.', 'success');
+  if(andBuild){ if(ctx.type==='deal') window._dealGenerateProposal(ctx.dealId, document.getElementById('pdw-prop-btn')); else _valGenerateProposal(); }   // synchronous call so the proposal window is not pop-up blocked
+  else showToast(picks.length+' comp'+(picks.length>1?'s':'')+(ctx.type==='deal'?' saved on the card':' kept')+' — 📝 Proposal puts them on its Comparable Sales page.', 'success');
   // zoning for the picks, then save them on the research run
   (async()=>{
     const need=picks.filter(c=>!c.zoning && c.lat!=null);
     if(need.length) await Promise.race([Promise.all(need.map(async c=>{ try{ const z=await _propCompZoning(c.lat, c.lon); if(z) c.zoning=z; }catch(e){} })), new Promise(r=>setTimeout(r, 15000))]);
-    await _srcPersist();
+    if(ctx.type==='deal') await _srcPersistDeal(S, ctx.dealId); else await _srcPersist();
   })();
 }
 
@@ -24503,11 +24576,28 @@ async function _srcPersist(){
   }catch(e){ console.warn('[SRCOMPS] picks kept for this session only — not saved on the research run', e); return false; }
 }
 window._srcPersist=_srcPersist;
+// CARDCOMPS-20261210 — the card keeps its picks + the best 40 of the list (deal docs load for everyone; keep it small).
+async function _srcPersistDeal(S, dealId){
+  const deal=_srcDealPool().find(x=>x && x.id===dealId); if(!S || !deal || typeof Store==='undefined' || !Store.updateDeal) return false;
+  const pk=new Set(S.pick||[]), top=S.pool.slice(0, _SRC_DEAL_POOL), pool=top.concat(S.pool.filter(c=>pk.has(_srcIdent(c)) && top.indexOf(c)<0));
+  const compsPick={center:{lat:S.center.lat, lon:S.center.lon}, acres:(Number(S.acres)>0?Number(S.acres):null), zoning:String(S.zoning||''), label:String(S.label||''), radius:Number(S.radius)||0,
+    counts:{elc:Number(S.counts&&S.counts.elc)||0, roll:Number(S.counts&&S.counts.roll)||0, mapwise:Number(S.counts&&S.counts.mapwise)||0}, found:S.pool.length,
+    typed:(S.typed||[]).slice(0,10), ids:(S.ids||[]).map(String).slice(0,12), pick:(S.pick||[]).slice(0,_SRC.MAX), pool:pool.map(_srcSlim), at:Date.now(), by:(typeof _srWho==='function'?_srWho():'')};
+  try{ await Store.updateDeal(dealId, {compsPick}); deal.compsPick=compsPick; S.saved=true; _srcBtn(); return true; }
+  catch(e){ console.warn('[CARDCOMPS] picks not saved on the card', e); showToast('Could not save the comps on the card — '+((e&&e.message)||e), 'error'); return false; }
+}
+// 📝 Proposal on a card asks for that card's list (same site within ½ mi). picks may be empty → the pick list still fills.
+window._srCompsForDeal=function(deal, center){
+  const S=_srcDealList(deal);
+  if(!S || S.searching || !Array.isArray(S.pool) || !S.pool.length || !center || !_srcNear(center, S.center, _SRC.NEAR)) return null;
+  const clone=c=>{ const o=_srcSlim(c); if(o.src==='') o.src='manual'; return o; };
+  return {pool:S.pool.map(clone), picks:_srcPicks(S).slice(0,_SRC.MAX).map(clone), radius:S.radius||0, counts:Object.assign({}, S.counts||{}), failed:false, fromSR:true};
+};
 
 // 📝 Proposal (Site Research only) asks for the picks. Same site, search finished, at least one pick.
 window._srCompsForProposal=function(center){
   const S=window._srComps;
-  if(!S || _srcUI.searching || !Array.isArray(S.pool) || !center) return null;
+  if(!S || S.searching || !Array.isArray(S.pool) || !center) return null;
   if(!_srcSameSite(S, center, _srcIdsNow())) return null;
   const picks=_srcPicks(S); if(!picks.length) return null;
   const clone=c=>{ const o=_srcSlim(c); if(o.src==='') o.src='manual'; return o; };
@@ -24517,7 +24607,7 @@ window._srCompsForProposal=function(center){
 // 🗂 Saved → reopening a research run brings its comps back (called by _srOpenRun).
 window._srCompsRestore=function(r){
   const c=r && r.comps;
-  _srcUI.tok++; _srcUI.searching=false;
+  if(window._srComps && window._srComps.searching) window._srComps.searching=false;
   if(c && Array.isArray(c.pool) && c.center && c.center.lat!=null){
     const pool=c.pool.map(x=>Object.assign({}, x));
     window._srComps={pt:c.center, center:c.center, acres:c.acres!=null?c.acres:null, zoning:c.zoning||'', label:c.label||r.label||'', county:r.county||'',
@@ -24535,9 +24625,9 @@ window._srCompsRestore=function(r){
   if(typeof orig!=='function' || orig.__srcomps) return;
   const wrapped=async function(o){
     const S=window._srComps, c=(o && o.conf && o.conf.lat!=null) ? o.conf : o;
-    if(S && !_srcUI.searching && c && c.lat!=null && !_srcSameSite(S, {lat:c.lat, lon:c.lon}, _srcIdsNow())){ window._srComps=null; _srcBtn(); }
+    if(S && !S.searching && c && c.lat!=null && !_srcSameSite(S, {lat:c.lat, lon:c.lon}, _srcIdsNow())){ window._srComps=null; _srcBtn(); }
     const out=await orig.apply(this, arguments);
-    try{ if(window._srComps && !_srcUI.searching && window._srComps.pool && window._srComps.pool.length) await _srcPersist(); }catch(e){}
+    try{ if(window._srComps && !window._srComps.searching && window._srComps.pool && window._srComps.pool.length) await _srcPersist(); }catch(e){}
     return out;
   };
   wrapped.__srcomps=true;
@@ -24552,6 +24642,13 @@ window._srCompsRestore=function(r){
   #val-comps-btn:hover{background:#e6f7f6} #val-comps-btn:disabled{opacity:.7;cursor:progress}
   html.dark #val-comps-btn{color:#5eead4;border-color:#5eead4} html.dark #val-comps-btn:hover{background:rgba(0,178,169,.16)}
   #val-comps-btn:focus-visible{outline:3px solid #00B2A9;outline-offset:2px}
+  #pdw-comps-btn{background:#e6f7f6;border:none;border-radius:8px;padding:.4rem .8rem;font-size:.8rem;font-weight:600;color:#047a72;cursor:pointer;white-space:nowrap}
+  #pdw-comps-btn:disabled{opacity:.7;cursor:progress} #pdw-comps-btn:focus-visible{outline:3px solid #00B2A9;outline-offset:2px}
+  html.dark #pdw-comps-btn{background:rgba(0,178,169,.16);color:#5eead4}
+  @media (pointer:coarse){#pdw-comps-btn{min-height:44px}}
+  /* phones: the card header's buttons wrap under the title instead of pushing ✏️ Edit and ✕ off the screen */
+  @media (max-width:767px){#prop-detail-drawer>div:first-child{flex-wrap:wrap}#prop-detail-drawer>div:first-child>div:first-child{flex:1 1 calc(100% - 3rem)}
+    #prop-detail-drawer>div:first-child>div:has(>#pdw-comps-btn){flex:1 1 100%;flex-wrap:wrap;justify-content:flex-end;flex-shrink:1}}
   .src-modal{width:min(1240px,100%);min-width:0;max-height:92vh;height:92vh;overflow:hidden}
   .src-sub{font-size:.78rem;color:var(--text-2,#4b5563);margin-top:.15rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .src-tools{display:flex;flex-wrap:wrap;gap:.5rem .7rem;align-items:center;padding:.6rem 1.1rem;border-bottom:1px solid var(--border,#e5e7eb);font-size:.8rem}
@@ -24594,7 +24691,7 @@ window._srCompsRestore=function(r){
   `;
   document.head.appendChild(st);
 })();
-/* ═══ end SRCOMPS-20261210 ═══ */
+/* ═══ end SRCOMPS-20261210 · CARDCOMPS-20261210 ═══ */
 /* =======================================================
    🧩 MULTI-PARCEL SITE RESEARCH (ASSEMBLAGES) — marker ASMSR-20261130
    Ryan (2026-11-30): "some sites are 2-10 parcels that are sold as one, so need to be able to show that in
@@ -25724,6 +25821,7 @@ window.openPropertyDetail = (dealId) => {
   document.getElementById('pdw-edit-btn').onclick = () => { closePropertyDetail(); openDealModal(dealId); };
   { const prb=document.getElementById('pdw-prop-btn'); if(prb){ prb.onclick = () => window._dealGenerateProposal(dealId, prb); prb.style.display = (window._propStageOk && window._propStageOk(deal)) ? '' : 'none'; } }   // PROPGEN-20261119 — before Listing only
   { const omb=document.getElementById('pdw-om-btn'); if(omb){ omb.onclick = () => window._dealGenerateOM(dealId, omb); omb.style.display = (deal.doNotMarket ? 'none' : ''); } }   // OMCARD-20261119
+  { const cpb=document.getElementById('pdw-comps-btn'); if(cpb){ cpb.onclick = () => window._dealRunComps(dealId, cpb); if(window._srcCardLabel) window._srcCardLabel(cpb, deal); } }   // CARDCOMPS-20261210 — every card, every stage
   { const nbb=document.getElementById('pdw-nb-btn'); if(nbb){ nbb.onclick = () => window._pzNeighborsFor(dealId); nbb.style.display = (window._pzNbCardOk && window._pzNbCardOk(deal)) ? '' : 'none'; } }   // NEIGHBOR-20261124
   // Show Extension button only for Listing stage
   const extBtn = document.getElementById('pdw-ext-btn');
