@@ -22938,6 +22938,7 @@ body{font-family:'Helvetica Neue',Helvetica,Arial,sans-serif;color:${INK}}
 #panel .cmph{display:flex;align-items:center;gap:6px}#panel .cmph b{flex:0 0 auto;color:#fff}#panel .cmph span{flex:1;min-width:0;font-size:11px;color:#b8b1aa;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #panel .cmph button{min-height:40px;width:40px;padding:0;flex:0 0 auto}#panel .cmph button:disabled,#panel button:disabled,#panel select:disabled{opacity:.45;cursor:not-allowed}
 #cmpSt{margin:8px 0 0;min-height:15px;color:#9be7df}#cmpSt button{min-height:32px;padding:4px 10px;margin-left:8px}
+#panel .cmppin{display:flex;align-items:center;gap:8px;margin:4px 0 2px;font-size:12px;color:#d6cfc8}#panel .cmppin span{flex:1;min-width:0}#panel .cmppin span.warn{color:#ffcf7a;font-weight:600}#panel .cmppin button{min-height:40px;padding:4px 10px;flex:0 0 auto}
 .thanks-img .map{height:5in;aspect-ratio:auto!important}
 .sign{position:relative;width:100%;container-type:inline-size;margin-top:.1in}.sign img{width:100%;display:block}
 .sign span{position:absolute;display:flex;align-items:center;justify-content:center;text-align:center;line-height:1.02;white-space:nowrap}
@@ -23322,22 +23323,263 @@ async function _propCompZoning(lat, lon){
   }catch(e){ console.warn('[PROPCOMPS] zoning', e&&e.message); return ''; }
 }
 window._propCompZoning=_propCompZoning;
-// The advisor's own comp: street address → map position, distance from the subject, zoning.
+/* ═══ COMPPIN-20261211 — 📍 put any comp on the map ═══════════════════════════════════════════════════════════
+   Ryan (2026-12-11): "When adding a new comp, it didn't pick up the address and map it, so maybe we can add a geocode
+   override option to pin it on the map or some other option? We need it to map the comps we add manually. this should
+   be same with all documents generated when it comes to comps"
+   • Better address lookup for comps (_cpGeocode): Census → Esri World geocoder (Florida only, street-level hits only —
+     never a city / ZIP centre) → OpenStreetMap, each also tried with Florida spellings the services miss
+     ("US Highway 17/92" → 17-92 / 17 / 92, "SR 54" → State Road 54, "CR 627" → County Road 627). A typed
+     "27.95, -82.45" or a pasted Google Maps link is used as the position directly.
+   • 📍 Place on map / 📍 Move pin (_compPinPicker): a map window (Esri imagery + road names, the subject ★ and the
+     other comps, parcel lines from zoom 16). Click to drop the pin, drag it, or type an address, a parcel ID (statewide
+     cadastral — the parcel is outlined and its acreage fills a blank Acres box) or lat, long and click Find.
+     ✅ Use this spot saves it. A hand-placed pin is never moved by a later address edit or lookup (comp.pin='hand').
+   • Used by every place comps are mapped: the 📝 Proposal's Comparable Sales page (each comp in the editor) and the
+     📊 Run Comps window on Site Research and on property cards (rows with no position, or a pin moved by hand) —
+     what is placed there carries into the proposal. Distance from the subject, zoning (if blank) and the printed map
+     follow the pin. Saved with the draft / the research run / the card like every other comp field.
+   ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════ */
+const _CP_FL={s:24.3, w:-87.7, n:31.1, e:-79.8};
+const _cpInFL=(lat, lon)=>isFinite(lat) && isFinite(lon) && lat>=_CP_FL.s && lat<=_CP_FL.n && lon>=_CP_FL.w && lon<=_CP_FL.e;
+// "27.95, -82.45" · "27.95 -82.45" · a Google Maps link (…/@27.95,-82.45,17z · ?q=27.95,-82.45 · !3d27.95!4d-82.45) → {lat,lon} in Florida, else null
+function _cpParseLatLon(s){
+  s=String(s||'').trim(); if(!s) return null;
+  const m=/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/.exec(s) || /@(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/.exec(s)
+    || /[?&](?:q|query|ll|destination|center)=(-?\d+(?:\.\d+)?)\s*(?:,|%2C)\s*(-?\d+(?:\.\d+)?)/i.exec(s)
+    || /^\(?\s*(-?\d{1,3}\.\d+)\s*°?\s*[NS]?\s*[,;\s]\s*(-?\d{1,3}\.\d+)\s*°?\s*[EW]?\s*\)?$/i.exec(s);
+  if(!m) return null;
+  let a=+m[1], b=+m[2];
+  if(a<0 && b>0){ const t=a; a=b; b=t; }   // "-82.45, 27.95"
+  if(b>0 && /\bW\b/i.test(s)) b=-b;          // "27.95 N, 82.45 W"
+  if(!_cpInFL(a, b)) return null;
+  return {lat:+a.toFixed(6), lon:+b.toFixed(6)};
+}
+// Florida road spellings the geocoders miss. First entry = what was typed.
+function _cpVariants(q){
+  q=String(q||'').trim(); const out=[q];
+  const slash=/\b(\d{1,3})\s*\/\s*(\d{1,3})\b/;
+  if(slash.test(q)) out.push(q.replace(slash,'$1-$2'), q.replace(slash,'$1'), q.replace(slash,'$2'));
+  const long=q.replace(/\bU\.?\s?S\.?\s*(?:Hwy|Highway)\b/i,'US Highway').replace(/\bS\.?\s?R\.?\s+(\d)/i,'State Road $1').replace(/\bC\.?\s?R\.?\s+(\d)/i,'County Road $1');
+  if(long!==q){ out.push(long); if(slash.test(long)) out.push(long.replace(slash,'$1')); }
+  return [...new Set(out)].slice(0,5);
+}
+async function _cpArcgis(q){
+  try{
+    const r=await fetch('https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?f=json&maxLocations=1&countryCode=USA&outFields=Addr_type&searchExtent='
+      +encodeURIComponent(_CP_FL.w+','+_CP_FL.s+','+_CP_FL.e+','+_CP_FL.n)+'&singleLine='+encodeURIComponent(q), {signal:AbortSignal.timeout(12000)});
+    const d=r.ok ? await r.json() : null, c=d && d.candidates && d.candidates[0];
+    if(!c || !c.location || !(c.score>=80)) return null;
+    const t=String((c.attributes&&c.attributes.Addr_type)||'');
+    const exact=/PointAddress|StreetAddress|StreetInt|Subaddress|POI/i.test(t);
+    if(!exact && !/StreetName/i.test(t)) return null;   // a city / ZIP / county centre is not where the comp is
+    if(!_cpInFL(c.location.y, c.location.x)) return null;
+    return {lat:+c.location.y.toFixed(6), lon:+c.location.x.toFixed(6), how:exact?'address':'street'};
+  }catch(e){ return null; }
+}
+// address / lat,long / Google Maps link → {lat, lon, how:'latlon'|'address'|'street'|'osm'} or null
+async function _cpGeocode(address){
+  const q=String(address||'').trim(); if(q.length<3) return null;
+  const ll=_cpParseLatLon(q); if(ll) return Object.assign(ll, {how:'latlon'});
+  if(q.length<5) return null;
+  const vs=_cpVariants(/\b(fl|florida)\b/i.test(q) ? q : q+', FL');
+  for(const v of vs){ const g=(typeof _prGeocode==='function') ? await _prGeocode(v) : null; if(g && g.lat!=null && _cpInFL(g.lat, g.lon)) return {lat:+(+g.lat).toFixed(6), lon:+(+g.lon).toFixed(6), how:'address'}; }
+  for(const v of vs){ const g=await _cpArcgis(v); if(g) return g; }
+  if(typeof _nominatim==='function') for(const v of vs.slice(0,2)){
+    const h=await _nominatim(v.replace(/,\s*FL\b/i, ', Florida'));
+    if(h && h.lat!=null && _cpInFL(h.lat, h.lng) && /^\s*\d/.test(v)) return {lat:+h.lat.toFixed(6), lon:+h.lng.toFixed(6), how:'osm'};   // street-numbered only: a bare road / city answer is a guess
+  }
+  return null;
+}
+// Looks like a parcel ID, not a street address
+function _cpLooksParcel(q){
+  q=String(q||'').trim();
+  if(!q || /\b(st|street|ave|avenue|rd|road|blvd|boulevard|hwy|highway|dr|drive|ln|lane|way|ct|court|cir|circle|pkwy|parkway|trl|trail|ter|terrace|pl|place|fl|florida)\b/i.test(q)) return false;
+  const al=q.replace(/[^0-9A-Z]/gi,'');
+  return /^[0-9A-Z][0-9A-Z\-. \/]+$/i.test(q) && al.length>=8 && (al.match(/\d/g)||[]).length>=6;
+}
+// Parcel ID → statewide cadastral parcel: {lat, lon (inside the parcel's outline centre), rings, acres, addr, id} or null
+async function _cpParcelPoint(id){
+  if(typeof _omJSON!=='function' || typeof _OM_CADASTRAL==='undefined') return null;
+  const up=String(id||'').toUpperCase().trim(); if(!_cpLooksParcel(up)) return null;
+  const forms=[...new Set([up, up.replace(/[-.\/]/g,' ').replace(/\s+/g,' '), up.replace(/[^0-9A-Z]/g,'')].concat(typeof _omPidKeys==='function'?_omPidKeys(up):[]))]
+    .filter(Boolean).map(x=>"'"+x.replace(/'/g,"''")+"'").join(',');
+  const d=await _omJSON(_OM_CADASTRAL+'?'+_omQS({where:'PARCEL_ID IN ('+forms+') OR PARCELNO IN ('+forms+')', outFields:'PARCEL_ID,PHY_ADDR1,LND_SQFOOT',
+    returnGeometry:'true', outSR:'4326', geometryPrecision:'6', f:'json'}), 20000);
+  const f=d && (d.features||[]).find(x=>x.geometry && x.geometry.rings && x.geometry.rings.length);
+  if(!f) return null;
+  const st=_omRingStats(f.geometry.rings), a=f.attributes||{};
+  return {lat:+st.centroid[1].toFixed(6), lon:+st.centroid[0].toFixed(6), rings:f.geometry.rings, acres:(+a.LND_SQFOOT>0 ? +a.LND_SQFOOT/43560 : st.acres), addr:String(a.PHY_ADDR1||'').trim(), id:String(a.PARCEL_ID||up)};
+}
+async function _cpLeafletIn(win){
+  if(win===window){ await _loadLeaflet(); return window.L; }
+  if(win.L && win.L.map) return win.L;
+  const d=win.document;
+  if(!d.getElementById('cp-lf-css')){ const l=d.createElement('link'); l.id='cp-lf-css'; l.rel='stylesheet'; l.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'; d.head.appendChild(l); }
+  if(!win.__cpLf) win.__cpLf=new Promise((res, rej)=>{ const s=d.createElement('script'); s.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'; s.onload=()=>res(win.L); s.onerror=()=>{ win.__cpLf=null; rej(new Error('Map library failed to load')); }; d.head.appendChild(s); });
+  return win.__cpLf;
+}
+// The pin window. win = the window to open it in (the proposal editor, or Terra itself).
+// o: {title, label ('2'), address, lat, lon, subject:{lat,lon}, others:[{lat,lon,t}], returnFocus}
+// → Promise<{lat, lon, acres?, parcel?} | null>
+function _compPinPicker(win, o){
+  win=win||window; o=o||{};
+  const d=win.document;
+  if(d.getElementById('cp-ov')) return Promise.resolve(null);
+  const esc=s=>String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  return new Promise(resolve=>{
+    const ov=d.createElement('div'); ov.id='cp-ov';
+    ov.setAttribute('role','dialog'); ov.setAttribute('aria-modal','true'); ov.setAttribute('aria-labelledby','cp-h');
+    ov.innerHTML=`<style>
+#cp-ov{position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.58);display:flex;align-items:center;justify-content:center;padding:14px;font:14px/1.4 -apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}
+#cp-ov .cp-box{width:min(960px,100%);max-height:100%;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:14px;border-radius:12px;background:var(--surface,#262223);color:var(--text-1,#f3efea);border:1px solid var(--border,#4a4445);box-shadow:0 20px 60px rgba(0,0,0,.5)}
+#cp-ov .cp-hd{display:flex;align-items:flex-start;gap:10px}#cp-ov .cp-hd>div{flex:1;min-width:0}
+#cp-ov h3{margin:0;font-size:17px;font-weight:700;color:inherit}#cp-ov .cp-sub{font-size:12.5px;color:var(--text-2,#c9c1b9);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#cp-ov button{min-height:44px;padding:8px 14px;border-radius:8px;border:1px solid var(--border,#5a5355);background:var(--surface-2,#332e2f);color:inherit;font:600 14px/1.2 inherit;cursor:pointer}
+#cp-ov button:disabled{opacity:.45;cursor:not-allowed}#cp-ov button:focus-visible,#cp-ov input:focus-visible{outline:3px solid #0FA3A6;outline-offset:2px}
+#cp-ov .cp-x{width:44px;padding:0;flex:0 0 auto}
+#cp-ov form{display:flex;gap:8px}#cp-ov input{flex:1;min-width:0;min-height:44px;padding:8px 10px;border-radius:8px;border:1px solid var(--border,#5a5355);background:var(--bg,#1b1819);color:inherit;font-size:16px}
+#cp-ov .cp-map{height:min(58vh,540px);min-height:260px;border-radius:8px;overflow:hidden;background:#3a3536}
+#cp-ov .cp-st{min-height:20px;font-size:13px;color:var(--text-2,#d6cfc8)}#cp-ov .cp-st.warn{color:#b45309}html.dark #cp-ov .cp-st.warn,#cp-ov.cp-dk .cp-st.warn{color:#ffcf7a}
+#cp-ov .cp-ft{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}#cp-ov .cp-ok{background:#0B7F82;border-color:#0B7F82;color:#fff}
+#cp-ov .cp-vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+#cp-ov .cp-dot{display:flex;align-items:center;justify-content:center;width:100%;height:100%;border-radius:50%;border:3px solid #fff;color:#fff;font:900 13px/1 Helvetica,Arial,sans-serif;box-shadow:0 1px 5px rgba(0,0,0,.5);box-sizing:border-box}
+#cp-ov .leaflet-container{font:12px/1.4 Helvetica,Arial,sans-serif}
+@media (max-width:600px){#cp-ov{padding:0}#cp-ov .cp-box{border-radius:0;height:100%}#cp-ov .cp-map{height:50vh}}
+@media print{#cp-ov{display:none!important}}
+</style>
+<div class="cp-box">
+  <div class="cp-hd"><div><h3 id="cp-h">📍 ${esc(o.title||'Place this comp on the map')}</h3><div class="cp-sub">${esc(o.address||'No address typed')}</div></div><button type="button" class="cp-x" aria-label="Close without saving">✕</button></div>
+  <form class="cp-find" role="search"><label for="cp-q" class="cp-vh">Find an address, parcel ID or lat, long</label><input id="cp-q" type="text" autocomplete="off" placeholder="Address, parcel ID, or lat, long (a Google Maps link works too)"><button type="submit" class="cp-go">🔎 Find</button></form>
+  <div class="cp-map" role="application" aria-label="Map — click where the comp is to drop the pin"></div>
+  <div class="cp-st" role="status" aria-live="polite"></div>
+  <div class="cp-ft"><button type="button" class="cp-cancel">Cancel</button><button type="button" class="cp-ok" disabled>✅ Use this spot</button></div>
+</div>`;
+    d.body.appendChild(ov);
+    if(win!==window || d.documentElement.classList.contains('dark')) ov.classList.add('cp-dk');   // the proposal editor panel is always dark
+    const $=s=>ov.querySelector(s), inp=$('#cp-q'), go=$('.cp-go'), okB=$('.cp-ok'), stEl=$('.cp-st'), mapEl=$('.cp-map');
+    const say=(t, warn)=>{ stEl.textContent=t||''; stEl.classList.toggle('warn', !!warn); };
+    let Lw=null, map=null, pin=null, outline=null, lines=null, ac=null, parcel=null, pt=null, done=false;
+    const finish=val=>{
+      if(done) return; done=true;
+      try{ if(ac) ac.abort(); }catch(e){}
+      try{ if(map) map.remove(); }catch(e){}
+      ov.remove(); d.removeEventListener('keydown', onKey, true);
+      try{ if(o.returnFocus && o.returnFocus.isConnected) o.returnFocus.focus(); }catch(e){}
+      resolve(val);
+    };
+    const onKey=e=>{
+      if(e.key==='Escape'){ e.preventDefault(); e.stopPropagation(); finish(null); return; }
+      if(e.key==='Tab'){ const f=[...ov.querySelectorAll('button,input')].filter(x=>!x.disabled && x.offsetParent!==null); if(!f.length) return;
+        const first=f[0], last=f[f.length-1];
+        if(e.shiftKey && d.activeElement===first){ e.preventDefault(); last.focus(); } else if(!e.shiftKey && d.activeElement===last){ e.preventDefault(); first.focus(); } }
+    };
+    d.addEventListener('keydown', onKey, true);
+    ov.addEventListener('mousedown', e=>{ if(e.target===ov) finish(null); });
+    $('.cp-x').onclick=()=>finish(null); $('.cp-cancel').onclick=()=>finish(null);
+    okB.onclick=()=>{ if(!pt) return; const out={lat:+pt.lat.toFixed(6), lon:+pt.lon.toFixed(6)};
+      if(parcel && _omPip([pt.lon, pt.lat], parcel.rings)){ out.acres=+parcel.acres.toFixed(2); out.parcel=parcel.id; }
+      finish(out); };
+    const dot=(bg, txt, size)=>Lw.divIcon({className:'', html:'<span class="cp-dot" style="background:'+bg+'">'+esc(txt)+'</span>', iconSize:[size,size], iconAnchor:[size/2,size/2]});
+    const place=(lat, lon, fly)=>{
+      pt={lat:+lat, lon:+lon}; okB.disabled=false;
+      if(!map) return;
+      if(!pin){ pin=Lw.marker([lat,lon], {draggable:true, icon:dot('#0B7F82', o.label||'●', 32), zIndexOffset:2000, keyboard:false, title:'Drag to adjust'}).addTo(map);
+        pin.on('dragend', ()=>{ const q=pin.getLatLng(); pt={lat:q.lat, lon:q.lng}; say('📍 Pin moved. ✅ Use this spot to save it.'); }); }
+      else pin.setLatLng([lat,lon]);
+      if(fly) map.setView([lat,lon], Math.max(map.getZoom(), 17));
+    };
+    const drawParcel=rings=>{ if(!map) return; if(outline){ map.removeLayer(outline); outline=null; }
+      if(rings) outline=Lw.polygon(rings.map(r=>r.map(q=>[q[1],q[0]])), {color:'#FFD23F', weight:3, fill:false, interactive:false}).addTo(map); };
+    async function parcelLines(){
+      if(!map || typeof _srParcelLines!=='function') return;
+      if(ac) ac.abort(); if(lines) lines.clearLayers();
+      if(map.getZoom()<16) return;
+      ac=new AbortController(); const my=ac;
+      const r=await _srParcelLines(map.getBounds(), my.signal).catch(()=>null);
+      if(done || my.signal.aborted || !r || !lines) return;
+      r.rings.forEach(ring=>Lw.polyline(ring.map(q=>[q[1],q[0]]), {color:'#ffffff', weight:1, opacity:.75, interactive:false}).addTo(lines));
+    }
+    async function find(){
+      const q=inp.value.trim(); if(!q){ inp.focus(); return; }
+      go.disabled=true; say('🔎 Looking for “'+q+'”…');
+      try{
+        let g=_cpParseLatLon(q), how=g?'latlon':'', p=null;
+        if(!g && _cpLooksParcel(q)){ p=await _cpParcelPoint(q).catch(()=>null); if(p){ g=p; how='parcel'; } }
+        if(!g){ const r=await _cpGeocode(q); if(r){ g=r; how=r.how; } }
+        if(done) return;
+        if(!g){ say('Couldn’t find “'+q+'”. Zoom in and click the map where the comp is — or try the parcel ID.', true); return; }
+        parcel=p; drawParcel(p?p.rings:null); place(g.lat, g.lon, true);
+        if(how==='parcel') say('📍 Parcel '+p.id+(p.addr?' ('+p.addr+')':'')+' — '+(+p.acres).toFixed(2)+' ac. Pin is inside it; drag it if needed, then ✅ Use this spot.');
+        else if(how==='latlon') say('📍 Pin at '+g.lat+', '+g.lon+'. ✅ Use this spot to save it.');
+        else if(how==='street') say('Found the street, not the exact address — click or drag the pin onto the comp’s parcel, then ✅ Use this spot.', true);
+        else say('📍 Found it — check the pin is on the comp’s parcel (drag it to adjust), then ✅ Use this spot.');
+      }finally{ go.disabled=false; }
+    }
+    $('form').addEventListener('submit', e=>{ e.preventDefault(); find(); });
+    const sub=o.subject && o.subject.lat!=null && o.subject.lon!=null ? o.subject : null;
+    const start=(o.lat!=null && o.lon!=null) ? {lat:+o.lat, lon:+o.lon} : null;
+    if(start){ pt=start; okB.disabled=false; }
+    if(start) say('Drag the pin or click the map to move it, then ✅ Use this spot.');
+    else say('Click the map where the comp is to drop the pin, or type its address, parcel ID or lat, long above.');
+    setTimeout(()=>{ try{ inp.focus(); }catch(e){} }, 30);
+    _cpLeafletIn(win).then(L2=>{
+      if(done) return; Lw=L2;
+      map=Lw.map(mapEl, {zoomControl:true, attributionControl:false, zoomAnimation:false, fadeAnimation:false, markerZoomAnimation:false});
+      const t=(svc, op)=>Lw.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/'+svc+'/MapServer/tile/{z}/{y}/{x}', {maxZoom:19, opacity:op||1}).addTo(map);
+      t('World_Imagery'); t('Reference/World_Transportation', .9); t('Reference/World_Boundaries_and_Places', .9);
+      lines=Lw.layerGroup().addTo(map);
+      (o.others||[]).forEach(x=>{ if(x && x.lat!=null && x.lon!=null) Lw.marker([x.lat,x.lon], {icon:dot('#5f7f80', x.t||'', 24), interactive:false, keyboard:false}).addTo(map); });
+      if(sub) Lw.marker([sub.lat, sub.lon], {icon:dot('#E3262F', '★', 30), interactive:false, keyboard:false, zIndexOffset:1000}).addTo(map);
+      if(start){ map.setView([start.lat, start.lon], 17); place(start.lat, start.lon, false); }
+      else if(sub) map.setView([sub.lat, sub.lon], 13);
+      else map.setView([27.9,-81.7], 7);
+      map.on('click', e=>{ parcel=parcel && _omPip([e.latlng.lng, e.latlng.lat], parcel.rings) ? parcel : null; if(!parcel) drawParcel(null);
+        place(e.latlng.lat, e.latlng.lng, false); say('📍 Pin dropped. Drag it to fine-tune, then ✅ Use this spot.'); });
+      map.on('moveend', parcelLines);
+      setTimeout(()=>{ try{ map.invalidateSize(); parcelLines(); }catch(e){} }, 60);
+      if(!start && String(o.address||'').trim().length>=5){ inp.value=o.address; find(); }
+    }).catch(()=>{
+      if(done) return;
+      mapEl.style.display='none';
+      say('The map could not load. Type the comp’s address, parcel ID or lat, long and click 🔎 Find — the pin is saved from that.', true);
+      if(!start && o.address){ inp.value=o.address; }
+    });
+  });
+}
+window._compPinPicker=_compPinPicker;
+window._cpGeocode=_cpGeocode;
+
+// The advisor's own comp: street address (or lat, long / Google Maps link) → map position, distance from the subject, zoning.
 async function _propCompLocate(address, subject){
   const q=String(address||'').trim(); if(q.length<5) return null;
-  const fl=/\b(fl|florida)\b/i.test(q);
-  let g=await _prGeocode(fl ? q : q+', FL');
-  if(!g || g.lat==null){   // vacant land often has no Census address range — OpenStreetMap as the second try
-    try{ const r=await fetch('https://nominatim.openstreetmap.org/search?q='+encodeURIComponent(fl?q:q+', Florida')+'&format=json&limit=1&countrycodes=us', {signal:AbortSignal.timeout(12000)});
-      const d=r.ok ? await r.json() : null; if(d && d[0] && isFinite(Number(d[0].lat))) g={lat:Number(d[0].lat), lon:Number(d[0].lon)}; }catch(e){}
-  }
+  const g=await _cpGeocode(q);   // COMPPIN-20261211 — Census → Esri → OpenStreetMap, Florida road spellings, lat,long
   if(!g || g.lat==null) return null;
-  const out={lat:+Number(g.lat).toFixed(6), lon:+Number(g.lon).toFixed(6), dist:null, zoning:''};
+  const out={lat:+Number(g.lat).toFixed(6), lon:+Number(g.lon).toFixed(6), dist:null, zoning:'', how:g.how||'address'};
   if(subject && subject.lat!=null && subject.lon!=null) out.dist=+_pcMiles(subject, out).toFixed(1);
   out.zoning=await Promise.race([_propCompZoning(out.lat, out.lon), new Promise(r=>setTimeout(()=>r(''), 15000))]);
   return out;
 }
 window._propCompLocate=_propCompLocate;
+
+// 📊 Run Comps window (Site Research tab + property cards): 📍 on a row with no position, or a pin moved by hand.
+async function _srcPinComp(k, btn){
+  const S=_srcUI.S; if(!S || S.searching) return;
+  const c=(S.pool||[]).find(x=>_srcIdent(x)===k); if(!c) return;
+  const picks=_srcPicks(S), others=picks.filter(x=>x!==c && x.lat!=null).map(x=>({lat:x.lat, lon:x.lon, t:String(picks.indexOf(x)+1)}));
+  const n=picks.indexOf(c);
+  const r=await _compPinPicker(window, {title:'Place this sale on the map', label:n>=0?String(n+1):'', address:c.address, lat:c.lat, lon:c.lon, subject:S.center, others, returnFocus:btn});
+  if(!r || _srcUI.S!==S) return;
+  c.lat=r.lat; c.lon=r.lon; c.pin='hand'; c.dist=S.center ? +_pcMiles(S.center, c).toFixed(1) : null;
+  if(!(Number(c.acres)>0) && r.acres>0) c.acres=+(+r.acres).toFixed(2);
+  _srcPaint();
+  showToast('📍 Placed on the map'+(c.dist!=null?' — '+c.dist+' mi from the site':'')+'.', 'success');
+  if(!c.zoning){ try{ const z=await Promise.race([_propCompZoning(c.lat, c.lon), new Promise(res=>setTimeout(()=>res(''), 15000))]); if(z && !c.zoning){ c.zoning=z; if(_srcUI.S===S) _srcPaint(); } }catch(e){} }
+  const ctx=_srcUI.ctx||{};
+  try{ if(ctx.type==='deal'){ if(S.saved) await _srcPersistDeal(S, ctx.dealId); } else if(S.runId) await _srcPersist(); }catch(e){}
+}
+window._srcPinComp=_srcPinComp;
+/* ═══ end COMPPIN-20261211 ═══ */
 // The Florida DOR roll half of the comp search (COMPSRC-20261203: _propFindComps now merges this with the 🗺 Comps tab database).
 // → {sales:[ranked], pool, picks, radius, failed}. opts.have = good sales another source already found.
 async function _pcRollComps(center, acres, opts){
@@ -23391,9 +23633,11 @@ function _propCompsClient(cfg){
   var $=function(id){ return document.getElementById(id); };
   var list=$('cmpList'), add=$('cmpAdd'), own=$('cmpOwn'), find=$('cmpFind'), stEl=$('cmpSt');
   var pool=Array.isArray(P.compPool)?P.compPool.slice():[], pending=!!P.compPending, touched=false, mapKey=null, uid=0, sub=P.subject||{};
+  var ui=[];   // COMPPIN-20261211 — per comp card: header text, pin status, 📍 button
   function fin(v){ if(v===''||v==null) return null; v=Number(v); return isFinite(v)?v:null; }
   function clean(c){ c=c||{}; return {id:String(c.id||''), k:String(c.k||''), address:String(c.address||''), date:String(c.date||''), acres:fin(c.acres), zoning:String(c.zoning||''), price:fin(c.price), note:String(c.note||''), lat:fin(c.lat), lon:fin(c.lon), dist:fin(c.dist), src:(c.src==='fdor'||c.src==='elc'||c.src==='mapwise')?c.src:'manual'}; }
   var LBL={fdor:'DOR roll', elc:'ELC Comps tab', mapwise:'MapWise'};   // COMPSRC-20261203
+  var _clean0=clean; clean=function(c){ var o=_clean0(c); if(c && c.pin==='hand') o.pin='hand'; return o; };   // COMPPIN-20261211 — a hand-placed pin is kept with the draft
   S.comps=(Array.isArray(S.comps)?S.comps:[]).slice(0,MAX).map(clean);
   function op(fn){ var o=(window.opener && !window.opener.closed) ? window.opener : null; return (o && o[fn]) ? o : null; }
   function say(t, undo){ stEl.textContent=t||''; if(undo){ var b=document.createElement('button'); b.type='button'; b.textContent='Undo'; b.onclick=function(){ undo(); }; stEl.appendChild(b); } }
@@ -23452,22 +23696,54 @@ function _propCompsClient(cfg){
     var id='cmp'+(++uid), l=document.createElement('label'), e=document.createElement('input'); l.htmlFor=id; l.textContent=label; e.id=id; e.type=type;
     if(type==='number'){ e.min='0'; e.step=key==='acres'?'0.01':'1000'; } else e.maxLength=key==='note'?140:120;
     e.value=c[key]==null?'':c[key];
-    e.addEventListener('input', function(){ c[key]=type==='number'?fin(e.value):e.value; if(key==='address' && c.src==='manual'){ c.lat=c.lon=c.dist=null; } changed(false); });
+    e.addEventListener('input', function(){ c[key]=type==='number'?fin(e.value):e.value; if(key==='address' && c.src==='manual' && c.pin!=='hand'){ c.lat=c.lon=c.dist=null; paintPin(c); } changed(false); });   // COMPPIN-20261211: a hand-placed pin stays put
     if(extra) extra(e);
     var d=document.createElement('div'); d.appendChild(l); d.appendChild(e); wrap.appendChild(d); return e;
   }
-  function locate(c, zEl){
-    var o=op('_propCompLocate'); if(!o || !String(c.address||'').trim()) return;
+  function locate(c, zEl, done){   // COMPPIN-20261211 — better lookup; a miss points to 📍 Place on map
+    done=done||function(){};
+    var o=op('_propCompLocate'); if(!o || c.pin==='hand' || !String(c.address||'').trim()){ done(); return; }
     var want=c.address; say('Finding '+want+' on the map…');
     o._propCompLocate(want, sub).then(function(g){
-      if(c.address!==want || S.comps.indexOf(c)<0) return;
-      if(!g){ say('Could not place “'+want+'” on the map — it still prints in the table. Check the street and city to try again.'); return; }
-      c.lat=g.lat; c.lon=g.lon; c.dist=g.dist; if(!c.zoning && g.zoning){ c.zoning=g.zoning; if(zEl) zEl.value=g.zoning; }
-      say('📍 Placed on the map'+(g.dist!=null?' — '+g.dist+' mi from the subject':'')+'.'); cfg.touch(); cfg.apply();
-    }).catch(function(){ say('Could not place that address on the map — it still prints in the table.'); });
+      if(c.address!==want || S.comps.indexOf(c)<0 || c.pin==='hand'){ done(); return; }
+      if(!g){ paintPin(c); say('Could not find “'+want+'” on the map — click 📍 Place on map under its address to drop the pin yourself. It prints in the table either way.'); done(); return; }
+      c.lat=g.lat; c.lon=g.lon; c.dist=g.dist; c.pin='';
+      if(!c.zoning && g.zoning){ c.zoning=g.zoning; if(zEl) zEl.value=g.zoning; else if(!list.contains(document.activeElement)) panel(); }
+      paintPin(c);
+      say('📍 Placed on the map'+(g.dist!=null?' — '+g.dist+' mi from the subject':'')+(g.how==='street'?'. Terra found the street, not the exact address — click 📍 Move pin to put it on the parcel.':'.'));
+      cfg.touch(); cfg.apply(); done();
+    }).catch(function(){ paintPin(c); say('Could not place that address on the map — click 📍 Place on map to drop the pin yourself.'); done(); });
+  }
+  function miles(a, b){ var k=Math.PI/180, x=Math.sin((b.lat-a.lat)*k/2), y=Math.sin((b.lon-a.lon)*k/2), h=x*x+Math.cos(a.lat*k)*Math.cos(b.lat*k)*y*y; return 7917.6*Math.atan2(Math.sqrt(h), Math.sqrt(1-h)); }
+  function paintPin(c){
+    var i=S.comps.indexOf(c), u=ui[i]; if(!u) return;
+    var on=c.lat!=null && c.lon!=null;
+    u.s.textContent=c.src!=='manual'?(LBL[c.src]+(c.dist!=null?' · '+c.dist+' mi':(!on?' · not on the map':''))):('Your comp'+(on?(c.dist!=null?' · '+c.dist+' mi':' · on the map'):' · not on the map yet'));
+    u.st.className=on?'':'warn';
+    u.st.textContent=on?(c.pin==='hand'?'📍 Pin placed by hand':'📍 On the map'):'⚠️ Not on the map';
+    u.b.textContent=on?'📍 Move pin':'📍 Place on map';
+    u.b.setAttribute('aria-label', (on?'Move the map pin of comp ':'Place on the map: comp ')+(i+1));
+  }
+  function pinIt(c, btn){
+    var o=op('_compPinPicker'); if(!o){ say('⚠️ Terra is closed — reopen Terra to place a comp on the map.'); return; }
+    var i=S.comps.indexOf(c), others=[];
+    S.comps.forEach(function(x, j){ if(x!==c && x.lat!=null && x.lon!=null) others.push({lat:x.lat, lon:x.lon, t:String(j+1)}); });
+    btn.disabled=true;
+    o._compPinPicker(window, {title:'Place comp '+(i+1)+' on the map', label:String(i+1), address:c.address, lat:c.lat, lon:c.lon,
+      subject:(sub.lat!=null&&sub.lon!=null)?{lat:Number(sub.lat), lon:Number(sub.lon)}:null, others:others, returnFocus:btn}).then(function(r){
+      btn.disabled=false;
+      if(!r || S.comps.indexOf(c)<0) return;
+      c.lat=r.lat; c.lon=r.lon; c.pin='hand'; c.dist=(sub.lat!=null&&sub.lon!=null)?+miles({lat:Number(sub.lat), lon:Number(sub.lon)}, c).toFixed(1):null;
+      if(!(Number(c.acres)>0) && r.acres>0) c.acres=+(+r.acres).toFixed(2);
+      touched=true; cfg.touch(); panel(); cfg.apply();
+      var nu=ui[S.comps.indexOf(c)]; if(nu) try{ nu.b.focus(); }catch(e){}
+      say('📍 Comp '+(S.comps.indexOf(c)+1)+' placed on the map'+(c.dist!=null?' — '+c.dist+' mi from the subject':'')+'.');
+      var z=op('_propCompZoning');
+      if(!c.zoning && z) z._propCompZoning(c.lat, c.lon).then(function(v){ if(v && !c.zoning && S.comps.indexOf(c)>=0){ c.zoning=v; cfg.touch(); if(!list.contains(document.activeElement)) panel(); cfg.apply(); } }).catch(function(){});
+    }).catch(function(e){ btn.disabled=false; say('⚠️ '+((e&&e.message)||'The map could not open.')); });
   }
   function panel(){
-    list.innerHTML='';
+    list.innerHTML=''; ui=[];
     S.comps.forEach(function(c,i){
       var card=document.createElement('div'); card.className='cmp'; card.setAttribute('role','group'); card.setAttribute('aria-label','Comp '+(i+1));
       var h=document.createElement('div'); h.className='cmph';
@@ -23480,10 +23756,13 @@ function _propCompsClient(cfg){
       h.appendChild(b); h.appendChild(s); h.appendChild(up); h.appendChild(x); card.appendChild(h);
       var zEl=null;
       field(card,'Address / name',c,'address','text', function(e){ if(c.src==='manual') e.addEventListener('change', function(){ locate(c, zEl); panelHead(s,c); }); });
+      var pr=document.createElement('div'); pr.className='cmppin'; var pst=document.createElement('span'), pbt=document.createElement('button'); pbt.type='button';   // COMPPIN-20261211
+      pbt.title='Drop or move this comp’s pin on the map — click the map, drag the pin, or type an address / parcel ID / lat, long'; pbt.onclick=function(){ pinIt(c, pbt); };
+      pr.appendChild(pst); pr.appendChild(pbt); card.appendChild(pr); ui[i]={s:s, st:pst, b:pbt};
       var r1=document.createElement('div'); r1.className='row'; field(r1,'Sale date',c,'date','text'); field(r1,'Sale price ($)',c,'price','number'); card.appendChild(r1);
       var r2=document.createElement('div'); r2.className='row'; field(r2,'Acres',c,'acres','number'); zEl=field(r2,'Zoning',c,'zoning','text'); card.appendChild(r2);
       field(card,'Note (optional — prints under the address)',c,'note','text');
-      list.appendChild(card);
+      list.appendChild(card); paintPin(c);
     });
     var used={}; S.comps.forEach(function(c){ used[ident(c)]=1; });
     var left=pool.filter(function(c){ return !used[ident(c)]; });
@@ -23500,7 +23779,7 @@ function _propCompsClient(cfg){
       o._propCompZoning(c.lat,c.lon).then(function(z){ if(z && !c.zoning && S.comps.indexOf(c)>=0){ c.zoning=z; if(!list.contains(document.activeElement)) panel(); cfg.apply(); } }).catch(function(){});
     });
   }
-  function panelHead(s, c){ s.textContent='Your comp'+(c.lat!=null?' · on the map':' · finding it on the map…'); }
+  function panelHead(s, c){ if(c.pin==='hand' || c.lat!=null){ paintPin(c); return; } s.textContent='Your comp · finding it on the map…'; }   // COMPPIN-20261211
   add.addEventListener('change', function(){
     var v=add.value; if(!v || S.comps.length>=MAX) return;
     var src=pool.filter(function(c){ return ident(c)===v; })[0]; if(!src) return;
@@ -23511,7 +23790,7 @@ function _propCompsClient(cfg){
   own.addEventListener('click', function(){
     if(S.comps.length>=MAX) return;
     S.comps.push(clean({k:'m'+Date.now().toString(36), src:'manual'})); changed(true);
-    say('Type the comp’s address, sale date, acres, zoning and price. Terra places the address on the map.');
+    say('Type the comp’s address, sale date, acres, zoning and price. Terra places the address on the map — if it can’t, click 📍 Place on map.');
     var cards=list.querySelectorAll('.cmp'), last=cards[cards.length-1], inp=last&&last.querySelector('input'); if(inp) inp.focus();
   });
   function got(res, auto){
@@ -23547,6 +23826,8 @@ function _propCompsClient(cfg){
     }).catch(function(e){ mw.disabled=false; say('⚠️ MapWise: '+(e&&e.message||e)); });
   });
   panel(); zoneFill();
+  (function(){ var q=S.comps.filter(function(c){ return c.src==='manual' && c.lat==null && c.pin!=='hand' && String(c.address||'').trim().length>=5; }), k=0;   // COMPPIN-20261211 — a draft's own comps that never got onto the map get another try
+    (function next(){ var c=q[k++]; if(c) locate(c, null, next); })(); })();
   if(pending) say('Searching the ELC Comps tab and the Florida DOR parcel roll for land sales near the site…');
   else if(!S.comps.length) say(pool.length?'':'No comps on this proposal yet — 🔎 find recorded sales or add your own.');
   cfg.apply();
@@ -24215,7 +24496,7 @@ function _srcPicks(S){ if(!S || !Array.isArray(S.pool)) return []; return (S.pic
 // Firestore takes no undefined and no helper flags.
 function _srcSlim(c){
   const n=v=>(v==null||v===''||!isFinite(Number(v)))?null:Number(v);
-  return {id:String(c.id||''), k:String(c.k||''), address:String(c.address||''), date:String(c.date||''), acres:n(c.acres), zoning:String(c.zoning||''), price:n(c.price), note:String(c.note||''), lat:n(c.lat), lon:n(c.lon), dist:n(c.dist), src:String(c.src||'')};
+  return {id:String(c.id||''), k:String(c.k||''), address:String(c.address||''), date:String(c.date||''), acres:n(c.acres), zoning:String(c.zoning||''), price:n(c.price), note:String(c.note||''), lat:n(c.lat), lon:n(c.lon), dist:n(c.dist), src:String(c.src||''), pin:c.pin==='hand'?'hand':''};   // COMPPIN-20261211: pin
 }
 
 // ── the button next to 🔍 Run Research ──
@@ -24415,6 +24696,7 @@ function _srcOpen(){
     ov.querySelector('#src-use').addEventListener('click', ()=>_srcUse(false));
     ov.querySelector('#src-prop').addEventListener('click', ()=>_srcUse(true));
     const rows=ov.querySelector('#src-rows');
+    rows.addEventListener('click', e=>{ const b=e.target.closest('button[data-pin]'); if(b){ e.preventDefault(); _srcPinComp(b.dataset.pin, b); } });   // COMPPIN-20261211
     rows.addEventListener('change', e=>{ const t=e.target; if(t && t.matches('input[type=checkbox][data-k]')) _srcToggle(t.dataset.k); });
     rows.addEventListener('click', e=>{ if(e.target.closest('input,button,a,label')) return; const tr=e.target.closest('tr[data-k]'); if(tr) _srcToggle(tr.dataset.k); });
     setTimeout(()=>{ const x=document.getElementById('src-x'); if(x) x.focus(); }, 30);
@@ -24480,7 +24762,7 @@ function _srcPaint(){
     const full=!on && (S.pick||[]).length>=_SRC.MAX;
     tr.innerHTML=`<td><input type="checkbox" data-k="${_srcE(k)}" ${on?'checked':''} ${full?'disabled':''} aria-label="${on?'Untick':'Pick'} ${_srcE(c.address||'this sale')}"></td>
       <td class="src-n">${on?'<span class="src-badge">'+n+'</span>':''}</td>
-      <td><div class="src-a">${_srcE(c.address||'—')}</div><div class="src-note"><span class="src-tag src-${_srcE(c.src||'')}">${_srcE(_SRC_LBL[c.src]||c.src||'')}</span>${c.note?' '+_srcE(c.note):''}</div></td>
+      <td><div class="src-a">${_srcE(c.address||'—')}</div><div class="src-note"><span class="src-tag src-${_srcE(c.src||'')}">${_srcE(_SRC_LBL[c.src]||c.src||'')}</span>${c.note?' '+_srcE(c.note):''}</div>${(c.lat==null||c.pin==='hand')?'<button type="button" class="src-pinb'+(c.lat==null?' src-nomap':'')+'" data-pin="'+_srcE(k)+'" aria-label="'+(c.lat==null?'Place on the map: ':'Move the map pin of ')+_srcE(c.address||'this sale')+'">'+(c.lat==null?'⚠️ Not on the map · 📍 Place on map':'📍 Pin placed by hand · Move')+'</button>':''}</td>
       <td>${_srcE(c.date||'—')}</td><td class="r">${_srcAc(c.acres)}</td><td data-z>${_srcE(c.zoning || (c._zt && !c._zfail ? '…' : '—'))}</td>
       <td class="r">${_srcMoney(c.price)}</td><td class="r">${v?_srcMoney(v):'—'}</td><td class="r">${c.dist!=null ? (c.dist<0.1?'&lt; 0.1':(+c.dist).toFixed(1))+' mi' : '—'}</td>`;
     tb.appendChild(tr);
@@ -24699,6 +24981,7 @@ window._srCompsRestore=function(r){
   .sr-btn:disabled{opacity:.55;cursor:not-allowed}
   .src-pin span,.src-star span{display:flex;align-items:center;justify-content:center;width:100%;height:100%;border-radius:50%;border:3px solid #fff;color:#fff;font:900 13px/1 Helvetica,Arial,sans-serif;box-shadow:0 1px 4px rgba(0,0,0,.45)}
   .src-pin span{background:#047a72} .src-star span{background:#E3262F;font-size:16px}
+  .src-pinb{display:inline-flex;align-items:center;min-height:32px;margin-top:.3rem;padding:.15rem .6rem;border-radius:6px;border:1px solid var(--border,#d1d5db);background:var(--surface,#fff);color:var(--text-1,#111827);font-size:.74rem;font-weight:600;cursor:pointer} .src-pinb.src-nomap{border-color:#b45309;color:#92400e} html.dark .src-pinb.src-nomap{border-color:#f59e0b;color:#fcd34d} .src-pinb:focus-visible{outline:3px solid #0FA3A6;outline-offset:2px} @media (pointer:coarse){.src-pinb{min-height:44px}}   /* COMPPIN-20261211 */
   .src-chip:focus-visible,.src-f select:focus-visible,.src-tbl input:focus-visible{outline:3px solid #00B2A9;outline-offset:2px}
   @media (pointer:coarse){.src-chip,.src-f select{min-height:44px} .src-tbl td input[type=checkbox]{width:24px;height:24px}}
   @media (max-width:767px){.src-modal{height:94vh;max-height:94vh}.src-body{grid-template-columns:minmax(0,1fr);grid-template-rows:200px minmax(0,1fr)}.src-map{border-right:0;border-bottom:1px solid var(--border,#e5e7eb);min-height:0}.src-f select{font-size:16px}.src-tools{max-height:30vh;overflow:auto}}
