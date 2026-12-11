@@ -60585,10 +60585,10 @@ function _sdRecentHtml(){
 window._sdPostNow=async function(btn){
   const st=window._mrState; const plan=st.sdPlan; const picks=plan?Object.entries(plan.picks||{}):[];
   if(!picks.length){ showToast('Nothing to post — every platform is either done for today or has no eligible listing.','info',6000); return; }
-  if(!(await elcConfirm('Post now?\n\n'+picks.map(([pl,p])=>(pl==='facebook'?'Facebook':'LinkedIn')+': '+p.name+' ('+(SD_REASON_LABEL[p.reason]||p.reason)+')').join('\n')+'\n\nThis goes live on the firm’s page(s) immediately and counts as today’s post.',{title:'Daily listing post',okLabel:'Post now',icon:'📣'}))) return;
+  if(!(await elcConfirm('Post now?\n\n'+picks.map(([pl,p])=>(pl==='facebook'?'Facebook':'LinkedIn')+': '+p.name+' ('+(SD_REASON_LABEL[p.reason]||p.reason)+')').join('\n')+'\n\nIt goes to Nick to approve first and counts as today’s post (Nick’s own Post now goes straight out).',{title:'Daily listing post',okLabel:'Post now',icon:'📣'}))) return;
   const done=elcBusy(btn,'Posting…');
   try{ const r=await _spWorkerPost('/daily/run',{force:true}); const res=r.results||{}; const okp=Object.entries(res).filter(([,v])=>v.ok).map(([k])=>k==='facebook'?'Facebook':'LinkedIn'); const bad=Object.entries(res).filter(([,v])=>!v.ok).map(([k,v])=>k+': '+v.error);
-    showToast((okp.length?'Posted to '+okp.join(' + ')+' ✓':'Nothing posted')+(bad.length?' · '+bad.join(' · '):''), bad.length?'warning':'success', 8000);
+    const held=Object.values(res).some(v=>v&&v.queued); showToast((held?'Sent to Nick for approval ✓ — posts when approved':okp.length?'Posted to '+okp.join(' + ')+' ✓':'Nothing posted')+(bad.length?' · '+bad.join(' · '):''), bad.length?'warning':'success', 8000);   // SOCIALAPPROVE-20261211
     st.sdPlan=null; setTimeout(()=>window._sdLoad(true),1500); }
   catch(e){ showToast('Post failed: '+e.message,'error',8000); }
   finally{ done(); }
@@ -61200,7 +61200,7 @@ async function _pzRenderList(){
       <button type="button" class="mr-btn mr-btn-sm" onclick="window._pzSub('lists')" aria-label="Back to lists">← Lists</button>
       <div style="flex:1;min-width:200px"><div class="bm-list-name">${_pzEsc(l.name)}</div><div class="mr-muted">${_pzEsc(l.advisorName||'')} · ${_pzNum(l.ownerCount)} owners · ${_pzNum(l.parcelCount)} parcels · ${_pzNum(l.totalAcres)} ac${l.crmGroupId?' · 🤝 in CRM':''}${l.criteria?' · “'+_pzEsc(l.criteria.slice(0,90))+'”':''}</div></div>
       <div class="pz-row" style="margin:0"><button type="button" class="mr-btn mr-btn-sm" onclick="window._pzListCsv()">⬇ Mailing list CSV</button>
-      ${mine?`<button type="button" class="mr-btn mr-btn-teal" onclick="window._pzPostcard()" ${mailable?'':'disabled'}>📮 Generate postcards (${mailable})</button><button type="button" class="mr-btn mr-btn-sm" aria-label="Delete list" onclick="window._pzDeleteList(this)">🗑</button>`:''}</div></div>
+      ${mine?`<button type="button" class="mr-btn mr-btn-teal" onclick="window._pzPostcard()" ${mailable?'':'disabled'}>📮 Generate postcards (${mailable})</button><button type="button" class="mr-btn mr-btn-teal" onclick="window._pzLetter()" ${mailable?'':'disabled'} title="Letter with recent land sales near each owner + aerial — LETTER-20261211">✉️ Outreach letters (${mailable})</button><button type="button" class="mr-btn mr-btn-sm" aria-label="Delete list" onclick="window._pzDeleteList(this)">🗑</button>`:''}</div></div>
     <div class="pz-row"><input class="mr-input" style="max-width:340px" placeholder="Search owner, address, parcel…" aria-label="Search owners" value="${_pzEsc(st.ownerQ)}" oninput="window._pzOwnerSearch(this.value)"><span class="mr-muted">${rows.length.toLocaleString()} shown · ${mailable.toLocaleString()} will get a postcard</span></div>
     <div class="mr-card" style="overflow:auto"><table class="mr-table pz-table"><thead><tr><th><span class="sr-only">Mail</span>📮</th><th>Owner</th><th>Mailing address</th><th>Parcels</th><th class="pz-num">Acres</th><th class="pz-num">Just value</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead>
     <tbody id="pz-otb">${rows.slice(0,st.ownerShow).map(o=>_pzOwnerRow(o,mine)).join('')}</tbody></table>
@@ -61379,7 +61379,7 @@ async function _pzApprovalTask(mailingId, m){
   const uid=Object.entries(typeof allProfiles!=='undefined'?allProfiles:{}).find(([u,p])=>emails.includes(String(p.email||'').toLowerCase()));
   if(!uid) return '';
   const {collection,addDoc}=_fbFns; const t=new Date(); t.setDate(t.getDate()+1);
-  const r=await addDoc(collection(_fbDb,'tasks'),{title:`📮 Approve postcard mailing — ${m.count.toLocaleString()} cards — ${m.advisorName}`, description:`${m.advisorName} built a postcard mailing from the prospect list “${m.listName}”. Open Terra → 🧭 Prospecting → 📮 Mailings to preview it and approve or deny. https://terra.dirtdog.com/#prospecting`,
+  const r=await addDoc(collection(_fbDb,'tasks'),{title:m.kind==='letter'?`✉️ Approve outreach letters — ${m.count.toLocaleString()} letters — ${m.advisorName}`:`📮 Approve postcard mailing — ${m.count.toLocaleString()} cards — ${m.advisorName}`, description:`${m.advisorName} built a${m.kind==='letter'?'n outreach letter':' postcard'} mailing from the prospect list “${m.listName}”. Open Terra → 🧭 Prospecting → 📮 Mailings to preview it and approve or deny. https://terra.dirtdog.com/#prospecting`,
     assignedTo:uid[0], assignedToName:uid[1].name||'', assignedToEmail:uid[1].email||'', dueDate:t.toISOString().slice(0,10), status:'pending', taskType:'postcard_approval', prospectMailingId:mailingId,
     createdBy:currentUser.uid, createdByName:currentUser.name||'', createdAt:Date.now(), updatedAt:Date.now()});
   return r.id;
@@ -61750,7 +61750,7 @@ async function _pzRenderMailings(){
   box.innerHTML=`${ap?`<p class="mr-note">Approving sends the cards to Lob, which prints and mails them; Terra records each card’s Lob ID and expected delivery date. Each card has its own idempotency key, so pressing Approve twice can’t mail anyone twice.</p>`:''}
     ${ms.map(m=>{ const s=PZ_MSTATUS[m.status]||[m.status,'mr-chip-new']; const left=(m.recipients||[]).filter(r=>!(m.results&&m.results[r.k]&&m.results[r.k].ok)).length;
     return `<div class="mr-card pz-mail"><div class="pz-mail-h"><div style="flex:1;min-width:220px"><div class="bm-list-name">${_pzEsc(m.listName)}</div>
-      <div class="mr-muted">${_pzEsc(m.advisorName)} · ${new Date(m.createdAt).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})} · ${_pzNum(m.count)} cards · ${_pzEsc((PZ_OFFERS[m.offer]||{}).label||'')}${m.testMode?' · 🧪 Lob TEST key (nothing mailed)':''}</div>
+      <div class="mr-muted">${_pzEsc(m.advisorName)} · ${new Date(m.createdAt).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})} · ${_pzNum(m.count)} ${m.kind==='letter'?'letters':'cards'} · ${_pzEsc(m.kind==='letter'?'✉️ Outreach letter + recent land sales':(PZ_OFFERS[m.offer]||{}).label||'')}${m.testMode?' · 🧪 Lob TEST key (nothing mailed)':''}</div>
       ${m.denyReason?`<div class="pz-bad">Denied: ${_pzEsc(m.denyReason)}</div>`:''}${m.sentCount||m.failedCount?`<div class="mr-muted">✓ ${m.sentCount||0} accepted by Lob${m.failedCount?` · ✕ ${m.failedCount} rejected (bad address)`:''}</div>`:''}</div>
       <span class="mr-chip ${s[1]}" role="status">${s[0]}</span>
       <div class="pz-row" style="margin:0"><button type="button" class="mr-btn mr-btn-sm" onclick="window._pzPreviewMailing('${m.id}')">👁 Preview</button>
@@ -61761,6 +61761,10 @@ async function _pzRenderMailings(){
 }
 window._pzPreviewMailing=function(id){
   const m=(_pzState().mailings||[]).find(x=>x.id===id); if(!m) return; const r=(m.recipients||[])[0]||{g:'Property Owner',p:'your property'};
+  if(m.kind==='letter'){ const f=window._pzLtFileFor(m,r); const lo=document.createElement('div'); lo.className='mr-ov fixed inset-0 flex items-center justify-center';   // LETTER-20261211
+    lo.innerHTML=`<div class="mr-modal" role="dialog" aria-modal="true" aria-label="Letter preview" style="width:min(760px,100%)"><div class="mr-modal-h"><h2>👁 ${_pzEsc(m.listName)} — ${_pzNum(m.count)} letters</h2><button type="button" class="mr-x" style="margin-left:auto" aria-label="Close" onclick="this.closest('.mr-ov').remove()">✕</button></div><div class="mr-modal-b"><div class="mr-muted">Shown for ${_pzEsc(r.n||'')} — each owner’s letter has their own property, aerial and nearby sales</div><div class="pz-lt-frame"><iframe title="Letter"></iframe></div>
+    <details><summary>Recipients (${_pzNum(m.count)})</summary><div style="max-height:240px;overflow:auto;font-size:.82rem">${(m.recipients||[]).map(x=>`<div>${_pzEsc(x.n)} — ${_pzEsc([x.a1,x.a2,x.c,x.s,x.z].filter(Boolean).join(', '))}${m.results&&m.results[x.k]?(m.results[x.k].ok?' ✓':' ✕ '+_pzEsc(m.results[x.k].err||'')):''}</div>`).join('')}</div></details></div></div>`;
+    lo.addEventListener('click',e=>{ if(e.target===lo) lo.remove(); }); document.body.appendChild(lo); _pzLtStyles(); lo.querySelector('iframe').srcdoc=f; return; }
   const fill=h=>h.replace(/\{\{greeting\}\}/g,_pzEsc(r.g)).replace(/\{\{property\}\}/g,_pzEsc(r.p));
   const ov=document.createElement('div'); ov.className='mr-ov fixed inset-0 flex items-center justify-center';
   ov.innerHTML=`<div class="mr-modal" role="dialog" aria-modal="true" aria-label="Mailing preview" style="width:min(820px,100%)"><div class="mr-modal-h"><h2>👁 ${_pzEsc(m.listName)} — ${_pzNum(m.count)} cards</h2><button type="button" class="mr-x" style="margin-left:auto" aria-label="Close" onclick="this.closest('.mr-ov').remove()">✕</button></div>
@@ -61772,7 +61776,8 @@ window._pzPreviewMailing=function(id){
 window._pzApprove=async function(id,btn){
   if(!_pzIsApprover()) return; const st=_pzState(); const m=st.mailings.find(x=>x.id===id); if(!m) return;
   const todo=(m.recipients||[]).filter(r=>!(m.results&&m.results[r.k]&&m.results[r.k].ok));
-  if(m.status==='pending_approval' && !await elcConfirm(`Mail ${todo.length.toLocaleString()} postcards for ${m.advisorName}? Lob prints and mails them and bills ELC’s Lob account.`,{title:'Approve postcard mailing',okLabel:'Approve & mail'})) return;
+  const _ltN=m.kind==='letter'?'letters':'postcards';   // LETTER-20261211
+  if(m.status==='pending_approval' && !await elcConfirm(`Mail ${todo.length.toLocaleString()} ${_ltN} for ${m.advisorName}? Lob prints and mails them and bills ELC’s Lob account.`,{title:m.kind==='letter'?'Approve outreach letters':'Approve postcard mailing',okLabel:'Approve & mail'})) return;
   const url=_pzCfg().postcardsUrl||'https://elc-ai-proxy.dirtdog.workers.dev/postcards';
   const {doc,updateDoc,writeBatch}=_fbFns; const done=elcBusy(btn,'Mailing…');
   try{
@@ -61780,8 +61785,8 @@ window._pzApprove=async function(id,btn){
     m.results=m.results||{}; let test=false;
     for(let i=0;i<todo.length;i+=20){
       const chunk=todo.slice(i,i+20); const token=await _fbAuth.currentUser.getIdToken();
-      const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({idToken:token, mailingId:id, front:m.front, back:m.back, size:m.size||'6x9', mailType:m.mailType||'usps_first_class', description:`ELC prospecting · ${m.advisorName} · ${m.listName}`.slice(0,250),
-        recipients:chunk.map(x=>({key:x.k,name:x.n,line1:x.a1,line2:x.a2,city:x.c,state:x.s,zip:x.z,greeting:x.g,property:x.p}))})});
+      const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({idToken:token, mailingId:id, kind:m.kind||'postcard', addressPlacement:m.addressPlacement||'', front:m.kind==='letter'?'':m.front, back:m.kind==='letter'?'':m.back, size:m.size||'6x9', mailType:m.mailType||'usps_first_class', description:`ELC prospecting · ${m.advisorName} · ${m.listName}`.slice(0,250),
+        recipients:chunk.map(x=>({key:x.k,name:x.n,line1:x.a1,line2:x.a2,city:x.c,state:x.s,zip:x.z,greeting:x.g,property:x.p,file:m.kind==='letter'?window._pzLtFileFor(m,x):undefined}))})});   // LETTER-20261211 — each letter is built here from the mailing's saved data
       const j=await r.json().catch(()=>({}));
       if(!r.ok||!j.ok) throw new Error(j.error||('Postcard service HTTP '+r.status));
       test=test||!!j.test; const patch={};
@@ -61797,7 +61802,7 @@ window._pzApprove=async function(id,btn){
     if(!test){ for(let i=0;i<okKeys.length;i+=400){ const b=writeBatch(_fbDb); okKeys.slice(i,i+400).forEach(k=>b.set(doc(_fbDb,'prospectLists',m.listId,'owners',k),{status:'mailed',mailedAt:Date.now(),lastMailingId:id},{merge:true})); await b.commit(); }
       await updateDoc(doc(_fbDb,'prospectLists',m.listId),{mailed:okKeys.length, lastMailedAt:Date.now()}).catch(()=>{}); }
     if(m.taskId) await updateDoc(doc(_fbDb,'tasks',m.taskId),{status:'complete',completedAt:Date.now(),updatedAt:Date.now()}).catch(()=>{});
-    showToast(test?`Test run OK — Lob accepted ${m.sentCount} (TEST key: nothing was mailed)`:`✓ ${m.sentCount.toLocaleString()} postcards sent to Lob${m.failedCount?` · ${m.failedCount} bad addresses`:''}`,'success',8000);
+    showToast(test?`Test run OK — Lob accepted ${m.sentCount} (TEST key: nothing was mailed)`:`✓ ${m.sentCount.toLocaleString()} ${_ltN} sent to Lob${m.failedCount?` · ${m.failedCount} bad addresses`:''}`,'success',8000);
   }catch(e){ console.warn('[pz] send',e); showToast('Mailing stopped: '+e.message+' — press Resume to continue (no one is mailed twice)','error',10000); }
   finally{ done(); st.mailings=null; _pzRenderMailings(); }
 };
@@ -61841,6 +61846,269 @@ window._pzAccessSave=async function(btn){
   catch(e){ showToast('Could not save: '+e.message,'error'); } finally{ done(); }
 };
 window._pzBoot=function(){ if(!currentUser || !/prospecting/.test(location.hash||'') || !_pzNavVisible(true,false)) return; try{ history.replaceState(null,'',location.pathname+location.search); }catch(_){} _pzState().sub='mail'; currentView='prospecting'; renderShell(); renderCurrentView(); };
+
+/* =======================================================
+   ✉️ OUTREACH LETTERS — marker LETTER-20261211
+   Ryan (2026-12-11): "in addition to the post card we want to be able to send an outreach letter as an option. Ideally the
+   letter would include Recent Transactions … have Claude use Terra to pull recent transactions near the subject property and
+   compile the info." Model: ELC – Landowner Outreach (K2 Groveland LLC) letter + its exhibits. QR call to action at the top
+   right of the letterhead: "Scan here to see our free quarterly Eshenbaugh Report" → the mobile sales funnel on thedirtdog.com.
+   • A list's ✉️ Outreach letters button → letter builder (same admin approval + Lob path as the postcards, Lob /v1/letters).
+   • Every owner gets their own letter: Re line, "What we see in your property" (FDOR roll: acres, county, use, wetlands flag),
+     Exhibit A aerial of their parcel (outlined) and Exhibit B Recent Land Transactions near it:
+       – recorded arm's-length vacant-land sales from the FDOR roll (multi-parcel deeds combined), closest + most similar in
+         size first, 3 → 5 → 10 → 15 miles until there are enough;
+       – recent ELC closed sales nearest the owner (prices only if the advisor ticks it — same rule as the postcards).
+   • One HTML file per letter (Lob caps a letter at 10,000 characters) is built at approval time from the compact data saved
+     on the mailing, so the Firestore doc stays small. Letters are capped at PZ_LT_MAX per mailing.
+   • QR target: APP_CONFIG.prospecting.letterQrUrl (default https://thedirtdog.com/landowner) + ?a=<advisor>&s=l.
+   ======================================================= */
+const PZ_LT_MAX=300;
+const PZ_LT_QRLIB='https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js';
+const PZ_LT_SALE_FIELDS='OBJECTID,PARCEL_ID,CountyName,PHY_ADDR1,PHY_CITY,Acres,SALE_PRC1,SALE_YR1,SALE_MO1,OR_BOOK1,OR_PAGE1,CLERK_NO1,QUAL_CD1,DOR_UC,Latitude,Longitude';
+const PZ_LT_DEFAULTS={
+  intro:'As one of the largest and most awarded land brokerages in Florida, Eshenbaugh Land Company represents landowners throughout Tampa Bay and the I-4 Corridor. Builders and developers in our network are active around {{property}}. I’m {{first}}, a land advisor with Eshenbaugh, and I would welcome the chance to show you how buyers will look at your land and what land like yours is selling for today.',
+  closing:'If you’re not ready to sell today, we understand. Many of the landowners we work with wait years to sell, and stay in touch with us in the meantime to keep track of what’s changing around their property — zoning, land use and buyer demand — so they know what it is worth when they decide.',
+  bullets:[['Direct Access','You will work directly with me, from the first conversation through closing.'],
+    ['Maximum Market Reach','We put your property in front of multiple active, qualified buyers, quietly or openly, whichever you prefer, so you can compare offers on price, terms and timing.'],
+    ['Zero Upfront Risk','I will personally prepare a complimentary broker opinion of value at no cost or obligation. We only earn our fee if your property sells, paid at closing.']],
+};
+function _pzLtCfg(){ const c=_pzCfg(); return {qrBase:c.letterQrUrl||'https://thedirtdog.com/landowner', qrCta:c.letterQrCta||'Scan here to see our free quarterly Eshenbaugh Report',
+  placement:c.letterAddressPlacement||'insert_blank_page', bullets:c.letterBullets||PZ_LT_DEFAULTS.bullets, radii:[3,5,10,15], elcMonths:36}; }
+function _pzLtSlug(n){ return String(n||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,40); }
+function _pzLtQrUrl(name){ const b=_pzLtCfg().qrBase; return b+(b.includes('?')?'&':'?')+'a='+_pzLtSlug(name)+'&s=l'; }
+
+/* ---------- pure helpers (unit-tested in letter_patch/test) ---------- */
+function _pzLtMi(lat1,lng1,lat2,lng2){ const r=x=>x*Math.PI/180; const a=Math.sin(r(lat2-lat1)/2)**2+Math.cos(r(lat1))*Math.cos(r(lat2))*Math.sin(r(lng2-lng1)/2)**2; return 3958.8*2*Math.asin(Math.min(1,Math.sqrt(a))); }
+function _pzLtMerc(lng,lat){ const x=lng*20037508.34/180; const y=Math.log(Math.tan((90+lat)*Math.PI/360))/(Math.PI/180)*20037508.34/180; return [x,y]; }
+function _pzLtUseWord(dor){ const n=parseInt(dor,10); if(isNaN(n)) return 'land';
+  if(n===0) return 'vacant residential land'; if(n===10) return 'vacant commercial land'; if(n===40) return 'vacant industrial land'; if(n===70) return 'vacant institutional land'; if(n===99) return 'acreage';
+  if(n>=51&&n<=53) return 'cropland'; if(n>=54&&n<=59) return 'timberland'; if(n>=60&&n<=65) return 'grazing land'; if(n===66) return 'orchard or grove land'; if(n>=67&&n<=69) return 'agricultural land';
+  if(n===50) return 'agricultural land'; if(n===1) return 'a single-family home site'; if(n===2) return 'a mobile home site'; if(n===3||n===8) return 'multifamily property';
+  if(n>=11&&n<=39) return 'commercial property'; if(n>=41&&n<=49) return 'industrial property'; if(n>=71&&n<=79) return 'institutional property'; return 'land'; }
+const _pzLtMon=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+// FDOR rows → transactions. A multi-parcel deed repeats the whole price on every parcel: one sale per deed, acres summed.
+function _pzLtGroupSales(rows){
+  const m=new Map();
+  for(const a of rows||[]){ if(!a||!a.SALE_PRC1||!a.Latitude||!a.Longitude) continue;
+    const deed=String(a.CLERK_NO1||'').trim()||((String(a.OR_BOOK1||'').trim()&&String(a.OR_PAGE1||'').trim())?a.OR_BOOK1+'-'+a.OR_PAGE1:'');
+    const k=deed?[a.CountyName,deed,a.SALE_PRC1,a.SALE_YR1,a.SALE_MO1].join('|'):'P'+a.PARCEL_ID;
+    let t=m.get(k); if(!t){ t={pids:[],acres:0,price:Number(a.SALE_PRC1),yr:Number(a.SALE_YR1)||0,mo:Number(a.SALE_MO1)||0,county:a.CountyName||'',big:0,lat:0,lng:0,street:'',city:'',dor:''}; m.set(k,t); }
+    const pid=String(a.PARCEL_ID||'').trim(); if(t.pids.includes(pid)) continue; t.pids.push(pid);
+    const ac=Number(a.Acres)||0; t.acres+=ac;
+    if(ac>=t.big){ t.big=ac; t.lat=a.Latitude; t.lng=a.Longitude; t.street=String(a.PHY_ADDR1||'').trim().replace(/^0+\s+/,'').replace(/^\d+[A-Z]?\s+/,''); t.city=String(a.PHY_CITY||'').trim(); t.dor=a.DOR_UC||''; } }
+  return [...m.values()].map(t=>({...t, acres:Math.round(t.acres*100)/100})).filter(t=>t.acres>=1 && t.price/t.acres>=2000 && t.price/t.acres<=5e6);
+}
+// Pick the comps for one owner: widen 3 → 5 → 10 → 15 mi until 4+, then rank by distance (scaled to the ring) + size similarity.
+function _pzLtPickComps(subj, pool, radii, n){
+  n=n||5; radii=radii||[3,5,10,15]; if(!subj||!subj.lat) return {idx:[],r:0,count:0};
+  const own=new Set(subj.pids||[]); const cand=[];
+  (pool||[]).forEach((t,i)=>{ if(t.pids.some(p=>own.has(p))) return; cand.push({i, t, mi:_pzLtMi(subj.lat,subj.lng,t.lat,t.lng)}); });
+  let R=radii[radii.length-1], within=[];
+  for(const r of radii){ within=cand.filter(c=>c.mi<=r); R=r; if(within.length>=4) break; }
+  const sa=subj.acres>0?subj.acres:null;
+  within.forEach(c=>{ c.s=c.mi/R + (sa?0.35*Math.abs(Math.log((c.t.acres||1)/sa)):0); });
+  const top=within.sort((a,b)=>a.s-b.s).slice(0,n).sort((a,b)=>(b.t.yr*12+b.t.mo)-(a.t.yr*12+a.t.mo)||a.mi-b.mi);
+  return {idx:top.map(c=>c.i), mi:top.map(c=>Math.round(c.mi*10)/10), r:R, count:within.length};
+}
+function _pzLtPickElc(subj, elc, n){
+  n=n||3; if(!elc||!elc.length) return [];
+  const cty=String((subj&&subj.county)||'').toLowerCase();
+  const rows=elc.map((e,i)=>({i, e, mi:(subj&&subj.lat&&e.lat)?_pzLtMi(subj.lat,subj.lng,e.lat,e.lng):null, same:String(e.county||'').toLowerCase()===cty}));
+  const near=rows.filter(r=>r.mi!=null&&r.mi<=30).sort((a,b)=>a.mi-b.mi);
+  const fill=rows.filter(r=>!near.includes(r)).sort((a,b)=>(b.same-a.same)||(b.e.ts-a.e.ts));
+  return near.concat(fill).slice(0,n).map(r=>r.i);
+}
+// Aerial frame in Web Mercator around the parcel rings ([[lng,lat],…] in 3857 already), 7:5, padded.
+function _pzLtFrame(rings3857, pt){
+  let xs=[], ys=[]; (rings3857||[]).forEach(r=>r.forEach(p=>{ xs.push(p[0]); ys.push(p[1]); }));
+  if(!xs.length&&pt){ const c=_pzLtMerc(pt.lng,pt.lat); xs=[c[0]-150,c[0]+150]; ys=[c[1]-150,c[1]+150]; }
+  if(!xs.length) return null;
+  let x0=Math.min(...xs), x1=Math.max(...xs), y0=Math.min(...ys), y1=Math.max(...ys);
+  let w=Math.max(x1-x0,120)*1.5, h=Math.max(y1-y0,120)*1.5; const cx=(x0+x1)/2, cy=(y0+y1)/2;
+  if(w/h>1.4) h=w/1.4; else w=h*1.4;
+  const b=[Math.round(cx-w/2),Math.round(cy-h/2),Math.round(cx+w/2),Math.round(cy+h/2)];
+  const W=1400, H=1000, sx=W/(b[2]-b[0]), sy=H/(b[3]-b[1]);
+  const pts=(rings3857||[]).slice(0,4).map(r=>{ const step=Math.max(1,Math.ceil(r.length/60)); return r.filter((_,i)=>i%step===0).map(p=>Math.round((p[0]-b[0])*sx)+','+Math.round((b[3]-p[1])*sy)).join(' '); }).join('|');
+  return {b, p:pts};
+}
+function _pzLtImgUrl(b){ return 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/export?bbox='+b.join(',')+'&bboxSR=3857&imageSR=3857&size=1400,1000&format=jpg&f=image'; }
+function _pzLtRoad(v){ return _pzTitle(v).replace(/\b(Us|Sr|Cr|Nw|Ne|Sw|Se|Fl)\b/g,m=>m.toUpperCase()); }
+function _pzLtMoney(v){ return v?'$'+Math.round(v).toLocaleString('en-US'):'—'; }
+function _pzLtAc(v){ v=Number(v)||0; return v>=100?Math.round(v).toLocaleString('en-US'):(Math.round(v*100)/100).toString(); }
+function _pzLtFill(s, o){ return String(s||'').replace(/\{\{(\w+)\}\}/g,(m,k)=>o[k]!=null?o[k]:m); }
+
+// The whole letter for one owner. m = mailing (settings, pools, qr), r = recipient, lvl = trim level (0 = everything).
+function _pzLtHtml(m, r, lvl){
+  lvl=lvl||0; const E=_pzEsc; const S=m.letter||{}; const adv=m.adv||{}; const x=r.x||{}; const f=x.f||{};
+  const first=String(adv.name||'').split(' ')[0]||'your advisor';
+  const vars={property:E(r.p||'your property'), first:E(first), greeting:E(r.g||'Property Owner'), county:E(f.county||''), acres:E(f.acres?_pzLtAc(f.acres):'')};
+  const comps=(x.c||[]).slice(0,lvl>=2?3:lvl>=1?4:5).map((i,j)=>({t:(m.pool||[])[i], mi:(x.d||[])[j]})).filter(c=>c.t);
+  const elc=lvl>=3?[]:(x.e||[]).map(i=>(m.elc||[])[i]).filter(Boolean);
+  const prop=S.showProperty!==false&&f.acres?`<h3>What we see in your property</h3><p>Based on a preliminary review of public records, your property is approximately ${E(_pzLtAc(f.acres))} acres${f.county?' in '+E(f.county)+' County':''}, carried on the county tax roll as ${E(_pzLtUseWord(f.dor))}.${f.wet?' The state parcel roll shows mapped wetlands on the site, which will affect how much of it a buyer can use.':''}${x.n?` ${x.n} vacant-land sale${x.n===1?'':'s'} of an acre or more closed within ${x.r} miles of it in the last two years — the closest and most similar are listed in Exhibit B.`:''}</p>`:'';
+  const proof=(m.proof||'$3 billion');
+  const bl=(m.bullets||PZ_LT_DEFAULTS.bullets).map(b=>`<li><b>${E(b[0])}:</b> ${E(b[1])}</li>`).join('');
+  const addr=[r.a1,r.a2,[r.c,r.s].filter(Boolean).join(', ')+' '+(r.z||'')].filter(s=>String(s||'').trim()).map(E).join('<br>');
+  const re=[f.street?E(f.street)+(f.city?', '+E(f.city):''):'', f.acres?'±'+E(_pzLtAc(f.acres))+' acres':'', f.county?E(f.county)+' County':''].filter(Boolean).join(' &nbsp;|&nbsp; ');
+  const img=x.b?`<div class="ax"><img src="${E(_pzLtImgUrl(x.b))}" alt=""><svg viewBox="0 0 1400 1000" preserveAspectRatio="none">${String(x.p||'').split('|').filter(Boolean).map(p=>`<polygon points="${p}"/>`).join('')}</svg></div>`:'';
+  const ct=comps.length?`<table><tr><th>Location</th><th>County</th><th class="n">Acres</th><th class="n">Sale price</th><th class="n">$/acre</th><th>Sold</th><th class="n">Miles</th></tr>${comps.map(c=>`<tr><td>${E(_pzLtRoad(c.t.street||'—'))}${c.t.city?', '+E(_pzTitle(c.t.city)):''}</td><td>${E(c.t.county)}</td><td class="n">${_pzLtAc(c.t.acres)}</td><td class="n">${_pzLtMoney(c.t.price)}</td><td class="n">${_pzLtMoney(c.t.price/c.t.acres)}</td><td>${c.t.mo?_pzLtMon[c.t.mo-1]+' ':''}${c.t.yr}</td><td class="n">${c.mi!=null?c.mi:''}</td></tr>`).join('')}</table><p class="sm">Source: Florida Department of Revenue tax-roll sale records — recorded, arm’s-length sales of vacant land of an acre or more; sales of several parcels on one deed are combined. Not field-verified.</p>`:'<p>No recorded vacant-land sales of an acre or more were found near your property in the last two years.</p>';
+  const et=elc.length?`<h3>Recent sales by Eshenbaugh Land Company advisors</h3><table><tr><th>Property</th><th>County</th><th class="n">Acres</th>${S.elcPrice?'<th class="n">Sale price</th>':''}<th>Sold</th></tr>${elc.map(e=>`<tr><td>${E(e.t)}</td><td>${E(e.county)}</td><td class="n">${e.acres?_pzLtAc(e.acres):''}</td>${S.elcPrice?`<td class="n">${e.price?_pzLtMoney(e.price):''}</td>`:''}<td>${E(e.when)}</td></tr>`).join('')}</table>`:'';
+  const ret=m.ret||{line1:'304 S. Willow Ave.',city:'Tampa',state:'FL',zip:'33606'};
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>@page{size:8.5in 11in;margin:0}*{box-sizing:border-box}body{margin:0;font:10.5pt/1.4 Georgia,serif;color:#111}
+.pg{position:relative;width:8.5in;height:11in;padding:.55in .8in .5in;overflow:hidden;page-break-after:always}.pg:last-child{page-break-after:auto}
+.lh{display:flex;align-items:center;border-bottom:3px solid #DA291C;padding-bottom:.08in;margin-bottom:.2in}.lh .lg{height:.72in}.qr{margin-left:auto;display:flex;align-items:center;gap:.1in;max-width:3.3in}.qr img{width:.95in;height:.95in;image-rendering:pixelated}.qr span{font:bold 9.5pt/1.25 Arial,sans-serif;color:#DA291C;text-align:right}
+h3{font:bold 11pt Arial,sans-serif;color:#DA291C;margin:.14in 0 .04in}p{margin:0 0 .1in}ul{margin:0 0 .1in;padding-left:.22in}li{margin-bottom:.04in}.re{font-weight:bold;margin:.12in 0}
+.sig{margin-top:.12in}.sm{font:7.8pt/1.3 Arial,sans-serif;color:#555}.ft{position:absolute;left:.8in;right:.8in;bottom:.3in;border-top:2px solid #00B2A9;padding-top:.05in;font:7.5pt Arial,sans-serif;color:#555}
+h2{font:bold 15pt Arial,sans-serif;color:#DA291C;margin:0 0 .08in}.ax{position:relative;width:6.9in;height:4.93in;background:#ccc}.ax img,.ax svg{position:absolute;left:0;top:0;width:100%;height:100%}.ax polygon{fill:none;stroke:#FFE600;stroke-width:6}
+table{width:100%;border-collapse:collapse;font:8.6pt Arial,sans-serif;margin:.05in 0 .06in}th{background:#DA291C;color:#fff;text-align:left;padding:.04in .06in}td{padding:.04in .06in;border-bottom:1px solid #ddd}.n{text-align:right}tr:nth-child(odd) td{background:#f6f6f6}</style></head><body>
+<div class="pg"><div class="lh"><img class="lg" src="${E(m.logo||'')}" alt="Eshenbaugh Land Company">${m.qr?`<div class="qr"><span>${E(m.qrCta||'')}</span><img src="${m.qr}" alt="QR code"></div>`:''}</div>
+<p>${E(m.dateText||'')}</p><p>${E(r.n||'')}<br>${addr}</p>${re?`<p class="re">Re: ${re}</p>`:''}<p>Dear ${vars.greeting},</p>
+<p>${_pzLtFill(E(S.intro||PZ_LT_DEFAULTS.intro),vars)}</p>${prop}
+<h3>Why Eshenbaugh</h3><p>Eshenbaugh Land Company has closed more than ${E(proof)} in Florida land sales since 1992. Beyond the volume, here is what that means for you:</p><ul>${bl}</ul>
+<div class="ft">Eshenbaugh Land Company · ${E(ret.line1)}, ${E(ret.city)}, ${E(ret.state)} ${E(ret.zip)} · thedirtdog.com</div></div>
+<div class="pg"><p>${_pzLtFill(E(S.closing||PZ_LT_DEFAULTS.closing),vars)}</p><p>Call or text me at ${E(adv.phone||'')}${adv.email?' or email '+E(adv.email):''}. And scan the code at the top of this letter to read our free quarterly Eshenbaugh Report.</p>
+<p class="sig">Sincerely,<br><br><b>${E(adv.nameWithDesignations||adv.name||'')}</b><br>${E(adv.title||'Land Advisor')}<br>Eshenbaugh Land Company<br>${E([adv.phone,adv.email].filter(Boolean).join('  |  '))}<br>thedirtdog.com</p>
+<p class="sm">Enclosures: ${img?'Exhibit A – aerial, ':''}Exhibit ${img?'B':'A'} – recent land transactions</p>
+<p class="sm">This letter is not an offer to purchase, an appraisal, or a solicitation of any property currently listed with another broker. Property observations come from public records we have not field-verified, including acreage, land use and wetlands.</p>
+${img?`<h2>Exhibit A – Aerial</h2>${img}<p class="sm">Subject property outlined${f.street?' — '+E(f.street)+(f.city?', '+E(f.city):''):''}. Imagery: Esri World Imagery. Parcel lines: Florida Department of Revenue. Preliminary; not field-verified.</p>`:''}</div>
+<div class="pg"><h2>Exhibit ${img?'B':'A'} – Recent Land Transactions</h2><h3>Recorded land sales near your property</h3>${ct}${et}<p class="sm">Past results do not guarantee the result for any particular property.</p></div>
+</body></html>`;
+}
+// Build the file for one recipient, trimming until it fits Lob's 10,000-character limit.
+function _pzLtFileFor(m, r){ for(let l=0;l<=3;l++){ const h=_pzLtHtml(m,r,l); if(h.length<=9900) return h; } return _pzLtHtml(m,{...r, x:{...(r.x||{}), b:null, p:''}},3); }
+
+/* ---------- data: sales pool, outlines, ELC sales, QR ---------- */
+function _pzLtSubj(o){ const ps=(o.parcels||[]).slice().sort((a,b)=>(b.acres||0)-(a.acres||0)); const p=ps[0]||{};
+  return {lat:p.lat, lng:p.lng, acres:o.totalAcres||p.acres||0, county:p.county||'', pids:(o.parcels||[]).map(q=>q.pid), street:p.site&&!/^\s*0?\s*$/.test(p.site)?_pzLtRoad(String(p.site).replace(/^\d+[A-Z]?\s+/,'')):'', city:p.city?_pzTitle(p.city):'', dor:p.dor||'', oids:ps.slice(0,4).map(q=>q.oid).filter(Boolean)}; }
+// the state parcel server throws the odd blank 400 under load — a letter build makes dozens of calls, so 3 tries with a back-off
+async function _pzLtArc(params, ms){ let err; for(let i=0;i<3;i++){ try{ return await _pzArc(params, ms, false); }catch(e){ err=e; if(/too long|took too long/.test(e.message)) throw e; await new Promise(r=>setTimeout(r,1200*(i+1))); } } throw err; }
+async function _pzLtSales(subjs, onProg){
+  const pts=subjs.filter(s=>s.lat&&s.lng); if(!pts.length) return [];
+  const pad=15/69; const lats=pts.map(s=>s.lat), lngs=pts.map(s=>s.lng);
+  const env={xmin:Math.min(...lngs)-pad*1.15,ymin:Math.min(...lats)-pad,xmax:Math.max(...lngs)+pad*1.15,ymax:Math.max(...lats)+pad,spatialReference:{wkid:4326}};
+  const y0=new Date().getFullYear()-2;
+  const where=`SALE_YR1>=${y0} AND VI_CD1='V' AND QUAL_CD1 IN ('01','02','03','05') AND SALE_PRC1>=50000 AND Acres>=0.25`;
+  const geo={geometry:JSON.stringify(env), geometryType:'esriGeometryEnvelope', inSR:'4326', spatialRel:'esriSpatialRelIntersects'};
+  let ids=(await _pzLtArc({where, ...geo, returnIdsOnly:'true'}, 90000)).objectIds||[];
+  if(ids.length>9000) ids=ids.slice(0,9000);
+  const out=[]; const chunks=[]; for(let i=0;i<ids.length;i+=250) chunks.push(ids.slice(i,i+250)); let done=0;
+  const w=async()=>{ while(chunks.length){ const c=chunks.shift(); const j=await _pzLtArc({objectIds:c.join(','), outFields:PZ_LT_SALE_FIELDS, returnGeometry:'false'}, 60000); (j.features||[]).forEach(f=>out.push(f.attributes)); done+=c.length; onProg&&onProg(done,ids.length); } };
+  await Promise.all([w(),w(),w(),w()]);
+  return _pzLtGroupSales(out);
+}
+async function _pzLtOutlines(oids, onProg){
+  const map=new Map(); const ids=[...new Set(oids)]; const chunks=[]; for(let i=0;i<ids.length;i+=80) chunks.push(ids.slice(i,i+80)); let done=0;
+  const w=async()=>{ while(chunks.length){ const c=chunks.shift(); try{ const j=await _pzLtArc({objectIds:c.join(','), outFields:'OBJECTID,Wetlands', returnGeometry:'true', outSR:'3857', maxAllowableOffset:'2', geometryPrecision:'0'}, 60000);
+    (j.features||[]).forEach(f=>map.set(f.attributes.OBJECTID, {r:((f.geometry&&f.geometry.rings)||[]), w:f.attributes.Wetlands==='Yes'})); }catch(e){ console.warn('[pz-lt] outlines',e); } done+=c.length; onProg&&onProg(done,ids.length); } };
+  await Promise.all([w(),w(),w()]);
+  return map;
+}
+function _pzLtElcPool(){
+  const all=((typeof allDeals!=='undefined'&&allDeals)||[]); const lim=_pzLtCfg().elcMonths*30.5*864e5;
+  return all.filter(d=>{ if(!(d&&d.id&&!d.doNotMarket&&(d.representation||'seller')!=='buyer'&&d.dealType!=='lease'&&typeof isWonStage==='function')) return false; const s=(typeof _mrStageOf==='function'?_mrStageOf(d):d.stage)||''; if(!isWonStage(s)) return false; const ts=_pzNbSoldTs(d); return !!ts&&Date.now()-ts<=lim; })
+    .map(d=>{ const ts=_pzNbSoldTs(d); const f=(fn)=>{ try{ return typeof fn==='function'?String(fn(d)||''):''; }catch(_){ return ''; } };
+      const ac=parseFloat(f(typeof _llrAcres!=='undefined'?_llrAcres:null).replace(/[^0-9.]/g,''))||0; const city=f(typeof _llrCity!=='undefined'?_llrCity:null);
+      const use=String(d.buyerUse||'').trim(); const t=(ac?_pzLtAc(ac)+' acres':'Land')+(city?' – '+city:'')+(use?' ('+use.slice(0,40)+')':'');
+      return {t, county:String(d.county||'').replace(/\s*county$/i,''), acres:ac, price:(typeof _llrSalePrice==='function'?_llrSalePrice(d):0), ts, when:new Date(ts).toLocaleDateString('en-US',{month:'short',year:'numeric'}),
+        lat:Number(d.geoLat||d.lat)||null, lng:Number(d.geoLng||d.lng)||null}; })
+    .sort((a,b)=>b.ts-a.ts);
+}
+function _pzLtLoadQrLib(){ if(window.qrcode) return Promise.resolve(window.qrcode); return new Promise((res,rej)=>{ const s=document.createElement('script'); s.src=PZ_LT_QRLIB; s.onload=()=>window.qrcode?res(window.qrcode):rej(new Error('QR library did not load')); s.onerror=()=>rej(new Error('QR library did not load')); document.head.appendChild(s); }); }
+async function _pzLtQrPng(text){
+  const qrcode=await _pzLtLoadQrLib(); const q=qrcode(0,'M'); q.addData(text); q.make();
+  const n=q.getModuleCount(), quiet=2, sc=4, sz=(n+quiet*2)*sc; const c=document.createElement('canvas'); c.width=c.height=sz; const g=c.getContext('2d');
+  g.fillStyle='#fff'; g.fillRect(0,0,sz,sz); g.fillStyle='#000';
+  for(let r=0;r<n;r++) for(let k=0;k<n;k++) if(q.isDark(r,k)) g.fillRect((k+quiet)*sc,(r+quiet)*sc,sc,sc);
+  return c.toDataURL('image/png');
+}
+
+/* ---------- builder UI ---------- */
+window._pzLetter=async function(){
+  const st=_pzState(); const l=(st.lists||[]).find(x=>x.id===st.listId); if(!l) return;
+  const me=_pzMe(); const adv=me.bio||{}; const owners=(st.owners||[]).filter(o=>!o.excluded&&o.mail&&o.mail.ok);
+  if(!owners.length) return;
+  if(owners.length>PZ_LT_MAX){ showToast(`One letter mailing can hold ${PZ_LT_MAX} letters — uncheck some owners first (${owners.length} are checked)`,'warning',8000); return; }
+  const P=_pzNbProof(); const big=(P.stats[0]||['$3B+'])[0]; const proof=/\$3B/.test(big)?'$3 billion':String(big);
+  st.lt={listId:l.id, owners, ready:false, letter:{intro:PZ_LT_DEFAULTS.intro, closing:PZ_LT_DEFAULTS.closing, showProperty:true, elc:true, elcPrice:false},
+    m:{adv:{name:adv.name||me.name, nameWithDesignations:adv.nameWithDesignations||'', title:adv.title||'Land Advisor', phone:adv.phone||'', email:adv.email||me.email},
+      logo:_pzCfg().logoUrl||'https://terra.dirtdog.com/esh/assets/logo.png', ret:_pzCfg().returnAddress, qrCta:_pzLtCfg().qrCta, qrUrl:_pzLtQrUrl(adv.name||me.name), proof, bullets:_pzLtCfg().bullets,
+      dateText:new Date().toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'}), pool:[], elc:[]}, recips:[]};
+  const ov=document.createElement('div'); ov.id='pz-lt-ov'; ov.className='mr-ov fixed inset-0 flex items-center justify-center';
+  ov.innerHTML=`<div class="mr-modal pz-pc" role="dialog" aria-modal="true" aria-label="Outreach letters" style="width:min(1180px,100%)"><div class="mr-modal-h"><h2>✉️ Outreach letters — ${_pzEsc(l.name)}</h2><button type="button" class="mr-x" style="margin-left:auto" aria-label="Close" onclick="document.getElementById('pz-lt-ov').remove()">✕</button></div>
+    <div class="mr-modal-b pz-pc-b"><div class="pz-pc-form">
+      ${!adv.phone?'<div class="pz-warn">Your 👤 Bio has no phone number — the letter prints without it. Fix it in 👤 My Bio first.</div>':''}
+      <div id="pz-lt-prog" class="pz-sumbox" role="status">Finding recent land sales near each owner…</div>
+      <label class="mr-lbl" for="pz-lt-intro">Opening paragraph <span class="mr-muted">({{property}} = “your 5.3 acres on Dream Falls in Wesley Chapel”, {{first}} = your first name)</span></label><textarea id="pz-lt-intro" class="mr-textarea" rows="6" maxlength="700" oninput="window._pzLtEdit()">${_pzEsc(st.lt.letter.intro)}</textarea>
+      <label class="pz-check"><input type="checkbox" id="pz-lt-prop" checked onchange="window._pzLtEdit()"> “What we see in your property” paragraph (acreage, county, use, wetlands flag, nearby sales)</label>
+      <label class="mr-lbl" for="pz-lt-close">Closing paragraph</label><textarea id="pz-lt-close" class="mr-textarea" rows="5" maxlength="600" oninput="window._pzLtEdit()">${_pzEsc(st.lt.letter.closing)}</textarea>
+      <label class="pz-check"><input type="checkbox" id="pz-lt-elc" checked onchange="window._pzLtEdit()"> Exhibit: recent sales by ELC advisors (closest to each owner)</label>
+      <label class="pz-check"><input type="checkbox" id="pz-lt-elcp" onchange="window._pzLtEdit()"> …show ELC sale prices <span class="mr-muted">(only if the sellers are OK with it)</span></label>
+      <div class="mr-muted" style="margin:.4rem 0">QR (top right): “${_pzEsc(st.lt.m.qrCta)}” → <a href="${_pzEsc(st.lt.m.qrUrl)}" target="_blank" rel="noopener">${_pzEsc(st.lt.m.qrUrl)}</a></div>
+      <div class="pz-sumbox"><div><b>${owners.length.toLocaleString()}</b> letters · 8½×11 color · First-Class · blank address page added by the mail house</div><div class="mr-muted">${(st.owners.length-owners.length).toLocaleString()} owners left off (unchecked or foreign/incomplete address). Nothing mails until an admin approves it.</div><div id="pz-lt-fit" class="mr-muted"></div></div>
+      <div class="pz-row"><button type="button" class="mr-btn mr-btn-sm" onclick="window._pzLtPrint()">🖨 Proof PDF</button><button type="button" id="pz-lt-sub" class="mr-btn mr-btn-teal" style="margin-left:auto" disabled onclick="window._pzLtSubmit(this)">Submit for approval →</button></div>
+    </div><div class="pz-pc-prev"><div class="pz-row"><label class="mr-muted" for="pz-lt-who">Preview as</label><select id="pz-lt-who" class="mr-select" onchange="window._pzLtEdit()">${owners.slice(0,40).map((o,i)=>`<option value="${i}">${_pzEsc(o.display)}</option>`).join('')}</select></div>
+      <div class="pz-lt-frame"><iframe id="pz-lt-if" title="Letter preview"></iframe></div></div></div></div>`;
+  ov.addEventListener('click',e=>{ if(e.target===ov) ov.remove(); }); document.body.appendChild(ov); _pzLtStyles();
+  const prog=t=>{ const e=document.getElementById('pz-lt-prog'); if(e) e.textContent=t; };
+  try{
+    const subjs=owners.map(_pzLtSubj); const lt=st.lt;
+    lt.m.qr=await _pzLtQrPng(lt.m.qrUrl).catch(e=>{ console.warn('[pz-lt] qr',e); return ''; });
+    const pool=await _pzLtSales(subjs,(d,n)=>prog(`Reading recorded land sales… ${d.toLocaleString()} / ${n.toLocaleString()}`));
+    prog('Outlining each owner’s parcels…');
+    const rings=await _pzLtOutlines(subjs.flatMap(s=>s.oids),(d,n)=>prog(`Outlining each owner’s parcels… ${d} / ${n}`));
+    const elc=_pzLtElcPool(); const used=new Map(), usedE=new Map(); const P2=[], E2=[];
+    lt.recips=owners.map((o,i)=>{ const s=subjs[i]; const pc=_pzLtPickComps(s,pool,_pzLtCfg().radii,5); const pe=_pzLtPickElc(s,elc,3);
+      const fr=_pzLtFrame(s.oids.flatMap(id=>(rings.get(id)||{}).r||[]), s);
+      const c=pc.idx.map(k=>{ if(!used.has(k)){ used.set(k,P2.length); const t=pool[k]; P2.push({pids:[],acres:t.acres,price:t.price,yr:t.yr,mo:t.mo,county:t.county,street:t.street,city:t.city}); } return used.get(k); });
+      const e=pe.map(k=>{ if(!usedE.has(k)){ usedE.set(k,E2.length); const z=elc[k]; E2.push({t:z.t,county:z.county,acres:z.acres,price:z.price,when:z.when}); } return usedE.get(k); });
+      const wet=s.oids.some(id=>(rings.get(id)||{}).w===true);
+      return {k:o.id, n:String(o.name).slice(0,40), a1:o.mail.line1, a2:o.mail.line2||'', c:o.mail.city, s:o.mail.state, z:o.mail.zip, g:o.greeting, p:_pzPropertyPhrase(o),
+        x:{c, d:pc.mi, r:pc.r, n:pc.count, e, b:fr?fr.b:null, p:fr?fr.p:'', f:{acres:s.acres, county:s.county, street:s.street, city:s.city, dor:s.dor, wet}}}; });
+    lt.m.pool=P2; lt.m.elc=E2; lt.ready=true;
+    const withC=lt.recips.filter(r=>r.x.c.length).length;
+    prog(`✓ ${pool.length.toLocaleString()} recorded land sales read · ${withC.toLocaleString()} of ${lt.recips.length.toLocaleString()} letters have nearby sales · ${E2.length} ELC sales used`);
+    const sb=document.getElementById('pz-lt-sub'); if(sb) sb.disabled=false;
+    window._pzLtEdit();
+  }catch(e){ console.warn('[pz-lt]',e); prog('Could not build the exhibits: '+e.message+' — close and try again.'); }
+};
+function _pzLtRead(){ const st=_pzState(); const lt=st.lt; if(!lt) return null; const g=id=>document.getElementById(id);
+  if(g('pz-lt-intro')){ lt.letter.intro=g('pz-lt-intro').value; lt.letter.closing=g('pz-lt-close').value; lt.letter.showProperty=g('pz-lt-prop').checked; lt.letter.elc=g('pz-lt-elc').checked; lt.letter.elcPrice=g('pz-lt-elcp').checked; }
+  return lt; }
+function _pzLtMailing(lt){ return {...lt.m, letter:{intro:lt.letter.intro, closing:lt.letter.closing, showProperty:lt.letter.showProperty, elcPrice:lt.letter.elcPrice}}; }
+function _pzLtRecip(lt, r){ return lt.letter.elc?r:{...r, x:{...r.x, e:[]}}; }
+window._pzLtEdit=function(){
+  const lt=_pzLtRead(); if(!lt||!lt.ready) return; const i=Number((document.getElementById('pz-lt-who')||{}).value||0); const r=lt.recips[i]; if(!r) return;
+  const f=document.getElementById('pz-lt-if'); if(!f) return; const html=_pzLtFileFor(_pzLtMailing(lt), _pzLtRecip(lt,r));
+  f.onload=()=>{ try{ const d=f.contentDocument; const over=[...d.querySelectorAll('.pg')].map((p,k)=>p.scrollHeight>p.clientHeight+2?k+1:0).filter(Boolean); const fit=document.getElementById('pz-lt-fit');
+    if(fit) fit.innerHTML=over.length?`<span class="pz-bad">⚠ Page ${over.join(' and ')} runs long for this owner — shorten the opening or closing paragraph.</span>`:`Fits: ${html.length.toLocaleString()} of 10,000 characters for the mail house.`; lt.over=over.length>0; }catch(_){} };
+  f.srcdoc=html;
+};
+window._pzLtPrint=function(){
+  const lt=_pzLtRead(); if(!lt||!lt.ready){ showToast('Wait for the exhibits to finish building','warning'); return; }
+  const i=Number((document.getElementById('pz-lt-who')||{}).value||0); const w=window.open('','_blank'); if(!w){ showToast('Allow pop-ups to print the proof','warning'); return; }
+  w.document.write(_pzLtFileFor(_pzLtMailing(lt), _pzLtRecip(lt,lt.recips[i])).replace('</body>','<script>setTimeout(()=>print(),900)<\/script></body>')); w.document.close();
+};
+window._pzLtSubmit=async function(btn){
+  const st=_pzState(); const lt=_pzLtRead(); const l=(st.lists||[]).find(x=>x.id===st.listId); if(!lt||!lt.ready||!l) return; const me=_pzMe();
+  if(lt.over && !await elcConfirm('The letter runs past the page for the owner in the preview. Send it anyway (the end of that page is cut off)?',{title:'Letter runs long',okLabel:'Send as is'})) return;
+  const recips=lt.recips.map(r=>_pzLtRecip(lt,r)); const mm=_pzLtMailing(lt);
+  const tooLong=recips.filter(r=>_pzLtFileFor(mm,r).length>10000).length; if(tooLong){ showToast(`${tooLong} letters are over the mail house’s 10,000-character limit — shorten the paragraphs`,'error',8000); return; }
+  const data={listId:l.id, listName:l.name, advisorUid:me.uid, advisorEmail:me.email, advisorName:me.name, createdAt:Date.now(), updatedAt:Date.now(),
+    status:'pending_approval', kind:'letter', count:recips.length, size:'letter', mailType:'usps_first_class', offer:'letter', addressPlacement:_pzLtCfg().placement,
+    headline:'Outreach letter', message:lt.letter.intro, front:'', back:'', ...mm, recipients:recips, results:{}, sentCount:0, failedCount:0};
+  if(JSON.stringify(data).length>950000){ showToast('This mailing is too big to save — uncheck some owners and try again','error',8000); return; }
+  const done=elcBusy(btn,'Submitting…'); const {collection,addDoc,doc,updateDoc}=_fbFns;
+  try{
+    const ref=await addDoc(collection(_fbDb,'prospectMailings'), data);
+    try{ const tId=await _pzApprovalTask(ref.id, data); if(tId) await updateDoc(doc(_fbDb,'prospectMailings',ref.id),{taskId:tId}); }catch(e){ console.warn('[pz-lt] task',e); }
+    document.getElementById('pz-lt-ov')?.remove(); st.mailings=null; st.sub='mail';
+    showToast(`Submitted ${recips.length.toLocaleString()} letters for approval`,'success',6000); viewProspecting();
+  }catch(e){ showToast(/permission/i.test(e.message)?'Blocked until the prospectMailings Firestore rule is published':'Could not submit: '+e.message,'error',8000); } finally{ done(); }
+};
+function _pzLtStyles(){ if(document.getElementById('pz-lt-styles')) return; const s=document.createElement('style'); s.id='pz-lt-styles';
+  s.textContent=`.pz-lt-frame{width:100%;height:min(74vh,900px);overflow:auto;background:#8a8a8a;border-radius:8px;padding:10px}.pz-lt-frame iframe{width:8.5in;height:33.2in;border:0;background:#fff;transform:scale(.62);transform-origin:0 0;margin-bottom:-12.6in}`;
+  document.head.appendChild(s); }
+window._pzLtFileFor=_pzLtFileFor;
 
 function _pzInjectStyles(){
   if(document.getElementById('pz-styles')) return;
@@ -65516,11 +65784,12 @@ window._spPost=async function(btn){
   if(!platforms.length){ showToast('Pick at least one page','warning'); return; }
   if(!message){ showToast('Write a caption first','warning'); return; }
   if(message.length>3000){ showToast('Caption is over 3,000 characters','warning'); return; }
-  const ok=await elcConfirm('Post this to '+platforms.map(p=>p==='facebook'?'the Facebook Page':'the LinkedIn Company Page').join(' and ')+' now?\n\nIt goes live immediately on the firm’s page(s).',{title:'Post to social media',okLabel:'Post now'});
+  const ok=await elcConfirm('Send this post to '+platforms.map(p=>p==='facebook'?'the Facebook Page':'the LinkedIn Company Page').join(' and ')+'?\n\nEvery post goes to Nick to approve first (task + email). It goes live as soon as he approves — he can edit it or send it back.',{title:'Post to social media',okLabel:'Send for approval'});   // SOCIALAPPROVE-20261211
   if(!ok) return;
   st.posting=true; const done=elcBusy(btn,'Posting…');
   try{
-    const res=await _spWorkerPost('/post',{platforms, message, imageUrl:st.photo||'', link, title:_mrDealName(st.deal)});
+    const res=await _spWorkerPost('/post',{platforms, message, imageUrl:st.photo||'', link, title:_mrDealName(st.deal), dealId:st.dealId, taskId:st.taskId||'', byName:currentUser?.name||''});
+    if(res.queued){ showToast('Sent to '+((res.approver||'nick').split('@')[0].replace(/^./,c=>c.toUpperCase()))+' for approval ✓ — it posts when approved'+(res.emailError?' (Terra task sent; the email did not go)':''),'success',8000); window._spClose(); return; }   // SOCIALAPPROVE-20261211 — held; the worker logs it on the card once posted
     const results=res.results||{}; const now=Date.now(); const okList=[], failList=[];
     const posts=(st.deal.socialPosts||[]).slice();
     platforms.forEach(p=>{ const r=results[p]||{ok:false,error:'no response'}; if(r.ok){ okList.push(p); posts.push({platform:p,id:r.id||'',url:r.url||'',at:now,by:currentUser?.uid||'',byName:currentUser?.name||'',message,imageUrl:st.photo||'',link,taskId:st.taskId||''}); } else failList.push(p+': '+(r.error||'failed')); });
@@ -65784,11 +66053,12 @@ window._lpPost=async function(btn){
   const message=(document.getElementById('lp-msg')?.value||'').trim(); const link=(document.getElementById('lp-link')?.value||'').trim();
   if(!message){ showToast('Write your post first','warning'); return; }
   if(message.length>3000){ showToast('Post is over 3,000 characters','warning'); return; }
-  const ok=await elcConfirm('Post this to your LinkedIn profile now?\n\nIt goes live publicly on your profile, is noted on this property’s history and goes on the owner’s monthly report.',{title:'Post to my LinkedIn',okLabel:'Post now'});
+  const ok=await elcConfirm('Send this LinkedIn post for approval?\n\nEvery post goes to Nick to approve first. Once approved it goes live on your profile, is noted on this property’s history and goes on the owner’s monthly report.',{title:'Post to my LinkedIn',okLabel:'Send for approval'});   // SOCIALAPPROVE-20261211
   if(!ok) return;
   st.posting=true; const done=elcBusy(btn,'Posting…');
   try{
-    const r=await _spWorkerPost('/li/post',{message, imageUrl:st.photo||'', link, title:_mrDealName(st.deal)});
+    const r=await _spWorkerPost('/li/post',{message, imageUrl:st.photo||'', link, title:_mrDealName(st.deal), dealId:st.dealId, taskId:st.taskId||'', byName:(st.me&&st.me.name)||currentUser.name||''});
+    if(r.ok&&r.queued){ showToast('Sent to '+((r.approver||'nick').split('@')[0].replace(/^./,c=>c.toUpperCase()))+' for approval ✓ — it posts to your LinkedIn when approved','success',8000); window._lpClose(); return; }   // SOCIALAPPROVE-20261211
     if(!r.ok){
       if(r.reconnect){ st.status=await _lpMe(); window._lpRenderConnect(); }
       showToast('Not posted — '+(r.error||'LinkedIn error'),'error',9000); return;
