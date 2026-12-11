@@ -28868,23 +28868,24 @@ window._pdwDeleteActivity = async (dealId, activityId, feedElId) => {
 
 /* ═══ BUYERGRP-20261211 · CARDSCROLL-20261211 ═══════════════════════════════════════════════════════════════
    Ryan 2026-12-11.
-   1 · 👥 BUYER GROUPS SENT TO — a strip above Activity & Notes on every property card holding the groups the
-       opportunity went to (deal.buyerGroups). Each name is coloured by where they stand on THIS deal:
-       green = Interested · yellow = Still deciding · grey = Not interested (the dot opens the status menu).
-       Clicking a name filters Activity & Notes to that group's calls, meetings, notes and emails, so the last
-       thing you spoke about is on top without digging. Entries belong to a group when they were tagged to it
-       (👥 picker on each entry, and in the 📝/📞/📅 log forms) or, untagged, when an email address / company
-       domain of one of the group's contacts is on the email, the CRM contact on the entry works there, or the
-       group's name is in the text. Adding a group and changing its status leave a dated history line
-       (kept off the owner report). 📊 Company-wide rolls every card up: who we send deals to the most and who
-       goes furthest (interested → LOI → buyer on the card).
+   1 · 👥 CRM GROUPS SENT TO — a strip above Activity & Notes on every property card holding the CRM groups
+       (crmGroups) the opportunity went to (deal.buyerGroups). Ryan: "it needs to be the crm groups". Each name
+       is coloured by where that group stands on THIS deal: green = Interested · yellow = Still deciding ·
+       grey = Not interested (the dot opens the status menu). Clicking a name filters Activity & Notes to that
+       group's calls, meetings, notes and emails. Entries belong to a group when they were tagged to it
+       (👥 picker on each entry, and in the 📝/📞/📅 log forms) or, untagged, when a MEMBER of the CRM group
+       (contacts.groups[]) is on the email (email / email2, or anyone at a member's company domain), is the CRM
+       contact the call was logged against, or is named in the text. Adding a group and changing its status
+       leave a dated history line (kept off the owner report). 📊 Company-wide rolls every card up by CRM group:
+       which groups we send deals to most and which go furthest (interested → LOI → buyer on the card).
+       Private CRM groups show only to the people who can see them in the CRM.
    2 · Desktop (≥900px): the card's two columns scroll on their own — the activity column and the
        Marketing / Attachments column each get their own scroll bar, so a long email list never has to be
        scrolled past to reach the files. Phones keep the single stacked scroll. A refresh of the open card
        keeps both scroll positions (rule 12 — nothing moves on its own).
-   Data: deal.buyerGroups = [{id, name, key, status:'interested'|'deciding'|'pass', sentAt, contacts:[{id,name,
-   email,company}], addedBy, addedByName, addedAt, statusAt, statusByName}] · activity.groupId / groupName
-   ('__none' = "not a buyer group", blocks the automatic match). No Firestore rule or worker change.            */
+   Data: deal.buyerGroups = [{id (= crmGroupId), crmGroupId, name, emoji (snapshots of the CRM group),
+   status:'interested'|'deciding'|'pass', sentAt, addedBy, addedByName, addedAt, statusAt, statusBy, statusByName}]
+   · activity.groupId / groupName ('__none' = "not a group", blocks the automatic match). No rule/worker change. */
 (function(){
 const BG_ST = {
   interested: { label:'Interested',     cls:'bg-st-int',  ord:0 },
@@ -28899,7 +28900,23 @@ const KEY = s => { const raw = String(s||'').toLowerCase().replace(/&/g,' and ')
   return k || raw.replace(/[^a-z0-9]+/g,' ').trim(); };
 const DOM = e => { const m = String(e||'').toLowerCase().match(/@([a-z0-9.-]+\.[a-z]{2,})$/); return m ? m[1] : ''; };
 const D = id => (allDeals||[]).find(d => d && d.id === id) || null;
-const GS = deal => (deal && Array.isArray(deal.buyerGroups)) ? deal.buyerGroups.filter(g => g && g.id) : [];
+const CRMG = () => { try { return (typeof allCRMGroups !== 'undefined' ? allCRMGroups : window.allCRMGroups) || []; } catch(_) { return []; } };
+const crmOf = g => CRMG().find(x => x && x.id === (g.crmGroupId || g.id)) || null;
+const canSee = g => { const c = crmOf(g); if (!c) return true; try { return typeof _isGroupVisible === 'function' ? _isGroupVisible(c) : true; } catch(_) { return true; } };
+const GALL = deal => (deal && Array.isArray(deal.buyerGroups)) ? deal.buyerGroups.filter(g => g && g.id) : [];
+const GS = deal => GALL(deal).filter(canSee);
+const gName = g => { const c = crmOf(g); return (c && c.name) || g.name || 'CRM group'; };
+const gLabel = g => { const c = crmOf(g); const e = (c && c.emoji) || g.emoji || ''; return (e ? e + ' ' : '') + gName(g); };
+function members(g){ const id = g.crmGroupId || g.id; return allContactsSafe().filter(c => c && Array.isArray(c.groups) && c.groups.includes(id)); }
+let _memo = { n: -1, m: {} };
+function memberIndex(g){   // {emails:Set, domains:Set, ids:Set, names:[]} per CRM group, rebuilt when the contact list changes
+  const all = allContactsSafe(); if (_memo.n !== all.length || _memo.ref !== all) _memo = { n: all.length, ref: all, m: {} };
+  const id = g.crmGroupId || g.id; if (_memo.m[id]) return _memo.m[id];
+  const ix = { emails: new Set(), domains: new Set(), ids: new Set(), names: [] };
+  members(g).forEach(c => { ix.ids.add(c.id); [c.email, c.email2].forEach(e => { e = String(e||'').trim().toLowerCase(); if (!e) return; ix.emails.add(e); const d = DOM(e); if (d && !BG_GENERIC.has(d)) ix.domains.add(d); });
+    const n = [c.firstName, c.lastName].filter(Boolean).join(' ').trim().toLowerCase(); if (n.length >= 6 && n.includes(' ')) ix.names.push(n); });
+  return (_memo.m[id] = ix);
+}
 const today = () => (window._elcLocalDateStr ? window._elcLocalDateStr() : new Date().toISOString().slice(0,10));
 const fmtDay = s => /^\d{4}-\d{2}-\d{2}$/.test(s||'') ? new Date(s+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}) : '';
 const me = () => ({ uid: (currentUser && currentUser.uid) || '', name: (currentUser && (currentUser.name || currentUser.displayName || currentUser.email)) || '' });
@@ -28922,20 +28939,17 @@ function matchOf(dealId, act){
   const r = (act.id && ST.raw[dealId] && ST.raw[dealId][act.id]) || {};
   if (r.groupId === '__none') return null;
   if (r.groupId) { const g = gs.find(x => x.id === r.groupId); if (g) return { g, how:'tag' }; }
+  if (r.contactId) for (const g of gs) if (memberIndex(g).ids.has(r.contactId)) return { g, how:'contact' };
   const em = addrs(r);
   if (em.length) {
-    for (const g of gs) { const ems = (g.contacts||[]).map(c => String(c.email||'').toLowerCase()).filter(Boolean); if (em.some(e => ems.includes(e))) return { g, how:'email' }; }
-    for (const g of gs) { const ds = (g.contacts||[]).map(c => DOM(c.email)).filter(d => d && !BG_GENERIC.has(d)); if (ds.length && em.some(e => ds.includes(DOM(e)))) return { g, how:'domain' }; }
-  }
-  if (r.contactId) {
-    for (const g of gs) if ((g.contacts||[]).some(c => c.id && c.id === r.contactId)) return { g, how:'contact' };
-    const c = contactOf(r.contactId); if (c && c.company) { const k = KEY(c.company); const g = gs.find(x => (x.key || KEY(x.name)) === k); if (g) return { g, how:'company' }; }
+    for (const g of gs) { const ix = memberIndex(g); if (em.some(e => ix.emails.has(e))) return { g, how:'email' }; }
+    for (const g of gs) { const ix = memberIndex(g); if (ix.domains.size && em.some(e => ix.domains.has(DOM(e)))) return { g, how:'domain' }; }
   }
   const txt = [act.text, act.gmailSubject, r.contactName, r.gmailFrom, r.mwEmailFrom, r.meetingTitle].filter(Boolean).join(' ').toLowerCase();
   if (txt) for (const g of gs) {
-    const nm = String(g.name||'').trim().toLowerCase(); const k = g.key || KEY(g.name);
-    if ((nm.length >= 4 && wordRe(nm).test(txt)) || (k.length >= 4 && wordRe(k).test(txt))) return { g, how:'name' };
-    for (const c of (g.contacts||[])) { const cn = String(c.name||'').trim().toLowerCase(); if (cn.length >= 6 && cn.includes(' ') && wordRe(cn).test(txt)) return { g, how:'name' }; }
+    const nm = gName(g).trim().toLowerCase();
+    if (nm.length >= 4 && wordRe(nm).test(txt)) return { g, how:'name' };
+    if (memberIndex(g).names.some(n => wordRe(n).test(txt))) return { g, how:'member' };
   }
   return null;
 }
@@ -28945,28 +28959,28 @@ window._bgMatchOf = matchOf;
 function chipHtml(dealId, g){
   const st = BG_ST[g.status] || BG_ST.deciding; const on = ST.filter.dealId === dealId && ST.filter.gid === g.id;
   const n = (ST.acts[dealId] && ST.acts[dealId].counts) ? (ST.acts[dealId].counts[g.id] || 0) : null;
-  const who = (g.contacts||[]).map(c => c.name || c.email).filter(Boolean).join(', ');
-  const tip = [st.label + (g.statusByName ? ' — ' + g.statusByName : ''), g.sentAt ? 'Sent ' + fmtDay(g.sentAt) : '', who].filter(Boolean).join(' · ');
+  const mc = allContactsSafe().length ? members(g).length : null;
+  const tip = [st.label + (g.statusByName ? ' — ' + g.statusByName : ''), g.sentAt ? 'Sent ' + fmtDay(g.sentAt) : '', mc != null ? mc + ' CRM member' + (mc === 1 ? '' : 's') : ''].filter(Boolean).join(' · ');
   return `<span class="bg-chip ${st.cls}${on?' bg-on':''}" data-bg-id="${E(g.id)}">`
-    + `<button type="button" class="bg-dotbtn" aria-haspopup="menu" aria-label="${E(g.name)} — ${E(st.label)}. Change status" title="${E(st.label)} — change" onclick="window._bgMenu(event,'${E(dealId)}','${E(g.id)}')"><span class="bg-dot" aria-hidden="true"></span></button>`
-    + `<button type="button" class="bg-name" aria-pressed="${on}" title="${E(tip)} — click to show only their calls & emails" onclick="window._bgFilter('${E(dealId)}','${E(g.id)}')">${E(g.name)}${n!=null?` <span class="bg-n">${n}</span>`:''}</button></span>`;
+    + `<button type="button" class="bg-dotbtn" aria-haspopup="menu" aria-label="${E(gName(g))} — ${E(st.label)}. Change status" title="${E(st.label)} — change" onclick="window._bgMenu(event,'${E(dealId)}','${E(g.id)}')"><span class="bg-dot" aria-hidden="true"></span></button>`
+    + `<button type="button" class="bg-name" aria-pressed="${on}" title="${E(tip)} — click to show only their calls & emails" onclick="window._bgFilter('${E(dealId)}','${E(g.id)}')">${E(gLabel(g))}${n!=null?` <span class="bg-n">${n}</span>`:''}</button></span>`;
 }
 function blockHtml(deal){
   const dealId = deal.id; const gs = GS(deal).slice().sort((a,b) => ((BG_ST[a.status]||BG_ST.deciding).ord - (BG_ST[b.status]||BG_ST.deciding).ord) || String(a.name).localeCompare(String(b.name)));
-  if (!gs.length) return `<div class="bg-empty">No groups yet — add each buyer group you send this property to. Click a name later to see only their calls and emails.</div>`;
+  if (!gs.length) return `<div class="bg-empty">No CRM groups yet — add each CRM group you send this property to. Click a name later to see only their calls and emails.</div>`;
   const c = { interested:0, deciding:0, pass:0 }; gs.forEach(g => { c[BG_ST[g.status] ? g.status : 'deciding']++; });
   const f = ST.filter.dealId === dealId ? gs.find(g => g.id === ST.filter.gid) : null;
   const shown = f && ST.acts[dealId] && ST.acts[dealId].counts ? (ST.acts[dealId].counts[f.id] || 0) : 0;
   return `<div class="bg-sum"><span><span class="bg-dot bg-k-int" aria-hidden="true"></span>${c.interested} interested</span><span><span class="bg-dot bg-k-dec" aria-hidden="true"></span>${c.deciding} still deciding</span><span><span class="bg-dot bg-k-pass" aria-hidden="true"></span>${c.pass} not interested</span></div>`
-    + `<div class="bg-chips" role="group" aria-label="Buyer groups — click a name to filter Activity & Notes">${gs.map(g => chipHtml(dealId, g)).join('')}</div>`
-    + (f ? `<div class="bg-fbar" role="status">Showing ${shown} ${shown===1?'entry':'entries'} for <b>${E(f.name)}</b> <button type="button" class="bg-link" onclick="window._bgFilter('${E(dealId)}','')">Show all</button></div>` : '');
+    + `<div class="bg-chips" role="group" aria-label="CRM groups — click a name to filter Activity & Notes">${gs.map(g => chipHtml(dealId, g)).join('')}</div>`
+    + (f ? `<div class="bg-fbar" role="status">Showing ${shown} ${shown===1?'entry':'entries'} for <b>${E(gName(f))}</b> <button type="button" class="bg-link" onclick="window._bgFilter('${E(dealId)}','')">Show all</button></div>` : '');
 }
 window._bgSectionHtml = deal => {
   if (!deal || !deal.id) return '';
   _bgStyles();
   return `<div class="prop-section" id="pdw-bg-section">
       <div class="prop-section-title" style="display:flex;align-items:center;justify-content:space-between;gap:.5rem;flex-wrap:wrap">
-        <span>👥 Buyer Groups Sent To</span>
+        <span>👥 CRM Groups Sent To</span>
         <span style="display:flex;gap:.35rem;flex-wrap:wrap">
           <button type="button" class="prop-note-btn" style="padding:.2rem .55rem;background:#6b7280" onclick="window._bgStats()" title="Every card: who we send deals to the most and who goes furthest">📊 Company-wide</button>
           <button type="button" class="prop-note-btn" style="padding:.2rem .55rem" onclick="window._bgEdit('${E(deal.id)}','')">＋ Add group</button>
@@ -28985,7 +28999,7 @@ function scan(dealId){
   fe.querySelectorAll('.activity-item[data-bg-i]').forEach(el => {
     const a = rec.list[+el.dataset.bgI]; const m = a ? matchOf(dealId, a) : null;
     el.dataset.bgG = m ? m.g.id : ''; if (m) counts[m.g.id] = (counts[m.g.id] || 0) + 1;
-    const sel = el.querySelector('select.bg-tagsel'); if (sel) { const o = sel.querySelector('option[value=""]'); if (o) o.textContent = m && m.how !== 'tag' ? '👥 Auto: ' + m.g.name : '👥 Buyer group…'; }
+    const sel = el.querySelector('select.bg-tagsel'); if (sel) { const o = sel.querySelector('option[value=""]'); if (o) o.textContent = m && m.how !== 'tag' ? '👥 Auto: ' + gName(m.g) : '👥 CRM group…'; }
   });
   rec.counts = counts;
 }
@@ -28998,16 +29012,16 @@ function applyFilter(dealId){
   if (gid && !shown) {
     const g = GS(D(dealId)).find(x => x.id === gid);
     if (!note) { note = document.createElement('div'); note.id = 'bg-feed-none'; note.className = 'bg-empty'; fe.appendChild(note); }
-    note.textContent = `Nothing tied to ${g ? g.name : 'this group'} yet — tag an entry with 👥, or add their email to the group (✏️ Edit) so their emails match on their own.`;
+    note.textContent = `Nothing tied to ${g ? gName(g) : 'this group'} yet — tag an entry with 👥, or add the people you talk to there as members of the group in the CRM so their emails and calls match on their own.`;
     note.style.display = '';
   } else if (note) note.remove();
 }
 function tagHtml(dealId, a){
   const r = (ST.raw[dealId] && ST.raw[dealId][a.id]) || {}; const gs = GS(D(dealId)); const cur = r.groupId || '';
-  return `<label class="bg-tag"><span class="bg-sr">Buyer group for this entry</span><select class="bg-tagsel" onchange="window._bgTag('${E(dealId)}','${E(a.id)}',this)">`
-    + `<option value=""${cur===''?' selected':''}>👥 Buyer group…</option>`
-    + gs.map(g => `<option value="${E(g.id)}"${cur===g.id?' selected':''}>👥 ${E(g.name)}</option>`).join('')
-    + `<option value="__none"${cur==='__none'?' selected':''}>Not a buyer group</option></select></label>`;
+  return `<label class="bg-tag"><span class="bg-sr">CRM group for this entry</span><select class="bg-tagsel" onchange="window._bgTag('${E(dealId)}','${E(a.id)}',this)">`
+    + `<option value=""${cur===''?' selected':''}>👥 CRM group…</option>`
+    + gs.map(g => `<option value="${E(g.id)}"${cur===g.id?' selected':''}>👥 ${E(gLabel(g))}</option>`).join('')
+    + `<option value="__none"${cur==='__none'?' selected':''}>Not a CRM group</option></select></label>`;
 }
 window._bgAfterFeed = (dealId, fe, list) => {
   try {
@@ -29019,6 +29033,13 @@ window._bgAfterFeed = (dealId, fe, list) => {
       if (host && !host.querySelector('.bg-tag')) host.insertAdjacentHTML('beforeend', tagHtml(dealId, a));
     });
     scan(dealId); applyFilter(dealId); repaint(dealId); keepScroll(dealId, true);
+    // members come from the CRM — if it hasn't loaded yet, load it and match again once contacts arrive
+    if (GALL(D(dealId)).length && !allContactsSafe().length) {
+      try { if (typeof bootCRM === 'function') bootCRM(); } catch(_) {}
+      let n = 0; const again = () => { if (window._pdwDealId !== dealId || !ST.acts[dealId] || ST.acts[dealId].list !== list) return;
+        if (!allContactsSafe().length && n++ < 20) { setTimeout(again, 500); return; } scan(dealId); applyFilter(dealId); repaint(dealId); };
+      setTimeout(again, 500);
+    }
   } catch (e) { console.warn('[buyergroups] feed', e); }
 };
 window._bgFilter = (dealId, gid) => {
@@ -29038,10 +29059,10 @@ window._bgTag = async (dealId, actId, sel) => {
   sel.disabled = true;
   try {
     const { doc, updateDoc } = _fbFns;
-    await updateDoc(doc(_fbDb, 'deals', dealId, 'activities', actId), { groupId: v, groupName: g ? g.name : '' });
-    r.groupId = v; r.groupName = g ? g.name : '';
+    await updateDoc(doc(_fbDb, 'deals', dealId, 'activities', actId), { groupId: v, groupName: g ? gName(g) : '' });
+    r.groupId = v; r.groupName = g ? gName(g) : '';
     scan(dealId); applyFilter(dealId); repaint(dealId);
-    showToast(v === '__none' ? 'Marked as not a buyer group' : g ? `Tied to ${g.name}` : 'Back to automatic matching', 'success');
+    showToast(v === '__none' ? 'Marked as not a CRM group' : g ? `Tied to ${gName(g)}` : 'Back to automatic matching', 'success');
   } catch (e) { sel.value = prev.groupId; showToast('Could not save: ' + (e.message || e), 'error'); }
   finally { sel.disabled = false; }
 };
@@ -29053,7 +29074,7 @@ window._bgMenu = (ev, dealId, gid) => {
   const was = document.getElementById('bg-menu'); if (was && was.dataset.gid === gid) { closeMenu(); return; } closeMenu();
   const g = GS(D(dealId)).find(x => x.id === gid); if (!g) return; _bgStyles();
   const btn = ev.currentTarget; const rc = btn.getBoundingClientRect();
-  const m = document.createElement('div'); m.id = 'bg-menu'; m.className = 'bg-menu'; m.setAttribute('role','menu'); m.setAttribute('aria-label', g.name + ' status'); m.dataset.gid = gid; m._back = btn;
+  const m = document.createElement('div'); m.id = 'bg-menu'; m.className = 'bg-menu'; m.setAttribute('role','menu'); m.setAttribute('aria-label', gName(g) + ' status'); m.dataset.gid = gid; m._back = btn;
   m.innerHTML = Object.entries(BG_ST).map(([k,s]) => `<button type="button" role="menuitemradio" aria-checked="${(g.status||'deciding')===k}" class="${s.cls}" onclick="window._bgSetStatus('${E(dealId)}','${E(gid)}','${k}')"><span class="bg-dot" aria-hidden="true"></span>${s.label}${(g.status||'deciding')===k?' ✓':''}</button>`).join('')
     + `<hr><button type="button" role="menuitem" onclick="window._bgEdit('${E(dealId)}','${E(gid)}')">✏️ Edit group &amp; contacts</button>`
     + `<button type="button" role="menuitem" class="bg-danger" onclick="window._bgRemove('${E(dealId)}','${E(gid)}')">🗑 Remove from this card</button>`;
@@ -29081,7 +29102,7 @@ async function saveGroups(dealId, list){
   repaint(dealId);
 }
 async function historyLine(dealId, g, body){
-  try { if (window._dealLogActivity) { await window._dealLogActivity(dealId, 'note', { body, groupId: g.id, groupName: g.name, reportHidden: true, source: 'buyergroup' }); await reloadFeed(dealId); } }
+  try { if (window._dealLogActivity) { await window._dealLogActivity(dealId, 'note', { body, groupId: g.id, groupName: gName(g), reportHidden: true, source: 'buyergroup' }); await reloadFeed(dealId); } }
   catch (e) { console.warn('[buyergroups] history', e); }
 }
 async function reloadFeed(dealId){
@@ -29090,117 +29111,98 @@ async function reloadFeed(dealId){
   await window._propLoadActivities(dealId, 'pdw-activity-feed');
 }
 window._bgSetStatus = async (dealId, gid, status) => {
-  closeMenu(); const d = D(dealId); const list = GS(d); const g = list.find(x => x.id === gid); if (!g || !BG_ST[status]) return;
+  closeMenu(); const d = D(dealId); const list = GALL(d); const g = list.find(x => x.id === gid); if (!g || !BG_ST[status]) return;
   if ((g.status || 'deciding') === status) return;
   const prev = g.status || 'deciding'; const who = me();
   const next = list.map(x => x.id === gid ? { ...x, status, statusAt: Date.now(), statusBy: who.uid, statusByName: who.name } : x);
-  try { await saveGroups(dealId, next); showToast(`${g.name}: ${BG_ST[status].label}`, 'success');
-    await historyLine(dealId, g, `👥 ${g.name} — ${BG_ST[prev].label} → ${BG_ST[status].label}`); }
+  try { await saveGroups(dealId, next); showToast(`${gName(g)}: ${BG_ST[status].label}`, 'success');
+    await historyLine(dealId, g, `👥 ${gName(g)} — ${BG_ST[prev].label} → ${BG_ST[status].label}`); }
   catch (e) { showToast('Could not save: ' + (e.message || e), 'error'); }
 };
 window._bgRemove = async (dealId, gid) => {
-  closeMenu(); const list = GS(D(dealId)); const g = list.find(x => x.id === gid); if (!g) return;
-  if (!await elcConfirm(`Take ${g.name} off this card? Their calls and emails stay in Activity & Notes.`, { title:'Remove buyer group', okLabel:'Remove', danger:true })) return;
+  closeMenu(); const list = GALL(D(dealId)); const g = list.find(x => x.id === gid); if (!g) return;
+  if (!await elcConfirm(`Take ${gName(g)} off this card? Their calls and emails stay in Activity & Notes, and the group stays in the CRM.`, { title:'Remove CRM group', okLabel:'Remove', danger:true })) return;
   try {
     await saveGroups(dealId, list.filter(x => x.id !== gid));
     if (ST.filter.gid === gid) { ST.filter = { dealId:'', gid:'' }; }
     scan(dealId); applyFilter(dealId); repaint(dealId);
-    showUndoToast(`${g.name} removed`, async () => { try { await saveGroups(dealId, GS(D(dealId)).concat([g])); scan(dealId); applyFilter(dealId); repaint(dealId); } catch (e) { showToast('Could not undo: ' + (e.message||e), 'error'); } });
+    showUndoToast(`${gName(g)} removed`, async () => { try { await saveGroups(dealId, GALL(D(dealId)).concat([g])); scan(dealId); applyFilter(dealId); repaint(dealId); } catch (e) { showToast('Could not undo: ' + (e.message||e), 'error'); } });
   } catch (e) { showToast('Could not remove: ' + (e.message || e), 'error'); }
 };
 
-/* ── add / edit dialog ──────────────────────────────────────────────────── */
+/* ── add / edit dialog — pick CRM groups ────────────────────────────────── */
 function allContactsSafe(){ try { return (typeof allContacts !== 'undefined' ? allContacts : window.allContacts) || []; } catch(_) { return []; } }
-function cName(c){ return [c.firstName, c.lastName].filter(Boolean).join(' ') || c.name || ''; }
-function nameSuggestions(){
-  const seen = new Map();
-  (allDeals||[]).forEach(d => GS(d).forEach(g => { const k = g.key || KEY(g.name); if (k && !seen.has(k)) seen.set(k, g.name); }));
-  allContactsSafe().forEach(c => { if (c && c.company) { const k = KEY(c.company); if (k && !seen.has(k)) seen.set(k, String(c.company).trim()); } });
-  return [...seen.values()].sort((a,b) => a.localeCompare(b)).slice(0, 3000);
+function memberCount(id){ return allContactsSafe().filter(c => c && Array.isArray(c.groups) && c.groups.includes(id)).length; }
+function pickRows(){
+  const st = window._bgDlg; const el = document.getElementById('bg-glist'); if (!st || !el) return;
+  const on = new Set(GALL(D(st.dealId)).map(g => g.crmGroupId || g.id));
+  const q = String(document.getElementById('bg-gq')?.value || '').trim().toLowerCase();
+  const all = CRMG().filter(g => { try { return typeof _isGroupVisible === 'function' ? _isGroupVisible(g) : true; } catch(_) { return true; } });
+  if (!all.length) { el.innerHTML = `<div class="bg-muted">${st.waited > 20 ? 'No CRM groups found — create one in the 👥 CRM tab first.' : 'Loading CRM groups…'}</div>`; return; }
+  const rows = all.filter(g => !on.has(g.id) && (!q || String(g.name||'').toLowerCase().includes(q)));
+  el.innerHTML = rows.length ? rows.map(g => `<label class="bg-grow"><input type="checkbox" value="${E(g.id)}"${st.picked.has(g.id)?' checked':''} onchange="window._bgPick(this)"/><span class="bg-gname">${E((g.emoji?g.emoji+' ':'') + (g.name||''))}${g.visibility==='private'?' 🔒':''}</span><span class="bg-muted">${(n => n + (n === 1 ? ' member' : ' members'))(memberCount(g.id))}</span></label>`).join('')
+    : `<div class="bg-muted">${q ? 'No CRM group matches “' + E(q) + '”.' : 'Every CRM group you can see is already on this card.'}</div>`;
+  const btn = document.getElementById('bg-save'); if (btn && !st.gid) { const n = st.picked.size; btn.textContent = n > 1 ? `Add ${n} groups` : 'Add group'; btn.disabled = !n; }
 }
+window._bgPick = cb => { const st = window._bgDlg; if (!st) return; if (cb.checked) st.picked.add(cb.value); else st.picked.delete(cb.value); pickRows(); };
 window._bgEdit = (dealId, gid) => {
   closeMenu(); _bgStyles();
   try { if (typeof bootCRM === 'function') bootCRM(); } catch(_) {}
   const deal = D(dealId); if (!deal) return;
-  const g = gid ? GS(deal).find(x => x.id === gid) : null;
-  const st = { dealId, gid, contacts: (g && g.contacts || []).map(c => ({ ...c })) };
+  const g = gid ? GALL(deal).find(x => x.id === gid) : null; if (gid && !g) return;
+  const st = { dealId, gid, picked: new Set(), waited: 0 };
   window._bgDlg = st;
   document.getElementById('bg-dlg')?.remove();
   const ov = document.createElement('div'); ov.id = 'bg-dlg'; ov.className = 'bg-ov fixed inset-0 flex items-center justify-center';
   const cur = g ? (g.status || 'deciding') : 'deciding';
+  const mc = g ? memberCount(g.crmGroupId || g.id) : 0;
   ov.innerHTML = `<div class="bg-modal" role="dialog" aria-modal="true" aria-labelledby="bg-dlg-h">
-    <div class="bg-modal-h"><h2 id="bg-dlg-h">${g ? '✏️ ' + E(g.name) : '👥 Add a buyer group'}</h2><button type="button" class="bg-x" aria-label="Close" onclick="document.getElementById('bg-dlg').remove()">✕</button></div>
+    <div class="bg-modal-h"><h2 id="bg-dlg-h">${g ? E(gLabel(g)) : '👥 Add CRM groups'}</h2><button type="button" class="bg-x" aria-label="Close" onclick="document.getElementById('bg-dlg').remove()">✕</button></div>
     <div class="bg-modal-b">
-      <label class="bg-f"><span>Group / company</span><input id="bg-name" type="text" list="bg-names" autocomplete="off" value="${E(g ? g.name : '')}" placeholder="e.g. Lennar, NexMetro, Taylor Morrison"/></label>
-      <datalist id="bg-names">${nameSuggestions().map(n => `<option value="${E(n)}"></option>`).join('')}</datalist>
-      <fieldset class="bg-f"><legend>Where they stand</legend><div class="bg-radios">${Object.entries(BG_ST).map(([k,s]) => `<label class="bg-radio ${s.cls}"><input type="radio" name="bg-status" value="${k}"${cur===k?' checked':''}/><span class="bg-dot" aria-hidden="true"></span>${s.label}</label>`).join('')}</div></fieldset>
+      ${g ? `<div class="bg-muted">${allContactsSafe().length ? mc + ' member' + (mc === 1 ? '' : 's') + ' in the CRM — their emails and calls tie to this group on their own. Add or remove members in the 👥 CRM tab.' : 'Members come from the CRM group.'}</div>`
+          : `<div class="bg-f"><span>CRM groups you sent this property to</span>
+        <input id="bg-gq" type="search" autocomplete="off" placeholder="Search CRM groups…" oninput="window._bgGq()"/>
+        <div id="bg-glist" class="bg-glist" role="group" aria-label="CRM groups"></div></div>`}
+      <fieldset class="bg-f"><legend>Where ${g ? 'they stand' : 'they stand (all picked groups)'}</legend><div class="bg-radios">${Object.entries(BG_ST).map(([k,s]) => `<label class="bg-radio ${s.cls}"><input type="radio" name="bg-status" value="${k}"${cur===k?' checked':''}/><span class="bg-dot" aria-hidden="true"></span>${s.label}</label>`).join('')}</div></fieldset>
       <label class="bg-f"><span>Date sent</span><input id="bg-sent" type="date" value="${E(g && g.sentAt || today())}" max="${today()}"/></label>
-      <div class="bg-f"><span>Contacts <small>— their emails tie incoming and outgoing mail to this group automatically</small></span>
-        <div id="bg-contacts" class="bg-cts"></div>
-        <input id="bg-cq" type="search" autocomplete="off" placeholder="Search the CRM, or type name &lt;email&gt; and press Enter" oninput="window._bgCSearch(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();window._bgCTyped(this.value)}"/>
-        <div id="bg-cres" class="bg-cres"></div>
-      </div>
     </div>
-    <div class="bg-modal-f"><button type="button" class="bg-btn" onclick="document.getElementById('bg-dlg').remove()">Cancel</button><button type="button" id="bg-save" class="bg-btn bg-btn-p" onclick="window._bgSave()">${g ? 'Save' : 'Add group'}</button></div>
+    <div class="bg-modal-f"><button type="button" class="bg-btn" onclick="document.getElementById('bg-dlg').remove()">Cancel</button><button type="button" id="bg-save" class="bg-btn bg-btn-p" onclick="window._bgSave()"${g ? '' : ' disabled'}>${g ? 'Save' : 'Add group'}</button></div>
   </div>`;
   ov.addEventListener('click', e => { if (e.target === ov) ov.remove(); });
-  document.body.appendChild(ov); paintContacts();
-  setTimeout(() => document.getElementById('bg-name')?.focus(), 30);
+  document.body.appendChild(ov);
+  if (!g) { pickRows(); const tick = () => { if (window._bgDlg !== st || !document.getElementById('bg-glist')) return; if (!CRMG().length && st.waited++ < 21) { setTimeout(tick, 500); return; } pickRows(); }; if (!CRMG().length) setTimeout(tick, 500); }
+  setTimeout(() => document.getElementById(g ? 'bg-sent' : 'bg-gq')?.focus(), 30);
 };
-function paintContacts(){
-  const st = window._bgDlg; const el = document.getElementById('bg-contacts'); if (!st || !el) return;
-  el.innerHTML = st.contacts.length ? st.contacts.map((c,i) => `<span class="bg-ct">${E(c.name || c.email)}${c.email && c.name ? ` <small>${E(c.email)}</small>` : ''}<button type="button" aria-label="Remove ${E(c.name || c.email)}" onclick="window._bgCDel(${i})">✕</button></span>`).join('') : '<span class="bg-muted">None yet</span>';
-}
-window._bgCDel = i => { const st = window._bgDlg; if (!st) return; st.contacts.splice(i, 1); paintContacts(); };
-window._bgCSearch = q => {
-  const el = document.getElementById('bg-cres'); if (!el) return; q = String(q||'').trim().toLowerCase();
-  if (q.length < 2) { el.innerHTML = ''; return; }
-  const hits = allContactsSafe().filter(c => c && [cName(c), c.company, c.email].filter(Boolean).join(' ').toLowerCase().includes(q)).slice(0, 8);
-  el.innerHTML = hits.length ? hits.map(c => `<button type="button" onclick="window._bgCPick('${E(c.id)}')"><b>${E(cName(c) || c.email || 'Contact')}</b>${c.company ? ' · ' + E(c.company) : ''}${c.email ? ` <small>${E(c.email)}</small>` : ''}</button>`).join('')
-    : `<div class="bg-muted">No CRM match — press Enter to add “${E(q)}” as typed.</div>`;
-};
-window._bgCPick = id => {
-  const st = window._bgDlg; const c = allContactsSafe().find(x => x && x.id === id); if (!st || !c) return;
-  if (!st.contacts.some(x => (x.id && x.id === c.id) || (c.email && x.email === String(c.email).toLowerCase())))
-    st.contacts.push({ id: c.id, name: cName(c), email: String(c.email||'').toLowerCase(), company: c.company || '' });
-  const nm = document.getElementById('bg-name'); if (nm && !nm.value.trim() && c.company) nm.value = c.company;
-  const q = document.getElementById('bg-cq'); if (q) q.value = ''; document.getElementById('bg-cres').innerHTML = ''; paintContacts();
-};
-window._bgCTyped = v => {
-  const st = window._bgDlg; v = String(v||'').trim(); if (!st || !v) return;
-  const em = (v.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i) || [''])[0].toLowerCase();
-  const name = v.replace(/<[^>]*>/g, '').replace(em, '').replace(/[,;]+/g, ' ').trim();
-  if (!em && !name) return;
-  st.contacts.push({ id: '', name, email: em, company: '' });
-  const q = document.getElementById('bg-cq'); if (q) q.value = ''; document.getElementById('bg-cres').innerHTML = ''; paintContacts();
-};
+window._bgGq = () => pickRows();
 window._bgSave = async () => {
   const st = window._bgDlg; if (!st) return;
-  const name = (document.getElementById('bg-name')?.value || '').trim();
-  if (!name) { showToast('Enter the group or company name', 'error'); document.getElementById('bg-name')?.focus(); return; }
-  const pending = (document.getElementById('bg-cq')?.value || '').trim(); if (pending) window._bgCTyped(pending);
   const status = (document.querySelector('#bg-dlg input[name="bg-status"]:checked') || {}).value || 'deciding';
   const sentAt = document.getElementById('bg-sent')?.value || today();
-  const list = GS(D(st.dealId)); const key = KEY(name);
-  if (list.some(x => x.id !== st.gid && (x.key || KEY(x.name)) === key)) { showToast(`${name} is already on this card`, 'error'); return; }
-  const who = me(); const btn = document.getElementById('bg-save'); const done = (typeof elcBusy === 'function' && btn) ? elcBusy(btn, 'Saving…') : () => {};
-  let g, next, isNew = !st.gid, prevStatus = '';
-  if (isNew) {
-    g = { id: 'bg' + Date.now().toString(36) + Math.random().toString(36).slice(2,6), name, key, status, sentAt, contacts: st.contacts, addedBy: who.uid, addedByName: who.name, addedAt: Date.now(), statusAt: Date.now(), statusBy: who.uid, statusByName: who.name };
-    next = list.concat([g]);
+  const list = GALL(D(st.dealId)); const who = me(); const now = Date.now();
+  const btn = document.getElementById('bg-save'); const done = (typeof elcBusy === 'function' && btn) ? elcBusy(btn, 'Saving…') : () => {};
+  let next, added = [], old = null;
+  if (!st.gid) {
+    const have = new Set(list.map(g => g.crmGroupId || g.id));
+    added = [...st.picked].filter(id => !have.has(id)).map(id => { const c = CRMG().find(x => x.id === id) || {};
+      return { id, crmGroupId: id, name: c.name || '', emoji: c.emoji || '', status, sentAt, addedBy: who.uid, addedByName: who.name, addedAt: now, statusAt: now, statusBy: who.uid, statusByName: who.name }; });
+    if (!added.length) { done(); showToast('Pick at least one CRM group', 'error'); return; }
+    next = list.concat(added);
   } else {
-    const old = list.find(x => x.id === st.gid); if (!old) { done(); return; } prevStatus = old.status || 'deciding';
-    g = { ...old, name, key, sentAt, contacts: st.contacts, ...(prevStatus !== status ? { status, statusAt: Date.now(), statusBy: who.uid, statusByName: who.name } : {}) };
-    next = list.map(x => x.id === st.gid ? g : x);
+    old = list.find(x => x.id === st.gid); if (!old) { done(); return; }
+    const c = crmOf(old);
+    next = list.map(x => x.id === st.gid ? { ...x, sentAt, ...(c ? { name: c.name || x.name, emoji: c.emoji || '' } : {}), ...((x.status || 'deciding') !== status ? { status, statusAt: now, statusBy: who.uid, statusByName: who.name } : {}) } : x);
   }
   try {
     await saveGroups(st.dealId, next);
     document.getElementById('bg-dlg')?.remove(); window._bgDlg = null;
     if (ST.acts[st.dealId]) { scan(st.dealId); applyFilter(st.dealId); repaint(st.dealId); }
-    showToast(isNew ? `${name} added — ${BG_ST[status].label}` : `${name} saved`, 'success');
-    if (isNew) await historyLine(st.dealId, g, `👥 Sent to ${name}${sentAt && sentAt !== today() ? ' on ' + fmtDay(sentAt) : ''} — ${BG_ST[status].label}`);
-    else if (prevStatus !== status) await historyLine(st.dealId, g, `👥 ${name} — ${BG_ST[prevStatus].label} → ${BG_ST[status].label}`);
-    else await reloadFeed(st.dealId);   // contacts may have changed what matches
+    if (added.length) {
+      showToast(added.length === 1 ? `${gName(added[0])} added — ${BG_ST[status].label}` : `${added.length} CRM groups added — ${BG_ST[status].label}`, 'success');
+      for (const g of added) await historyLine(st.dealId, g, `👥 Sent to ${gName(g)}${sentAt && sentAt !== today() ? ' on ' + fmtDay(sentAt) : ''} — ${BG_ST[status].label}`);
+    } else {
+      const prev = old.status || 'deciding'; showToast(`${gName(old)} saved`, 'success');
+      if (prev !== status) await historyLine(st.dealId, old, `👥 ${gName(old)} — ${BG_ST[prev].label} → ${BG_ST[status].label}`);
+    }
   } catch (e) { showToast('Could not save: ' + (e.message || e), 'error'); }
   finally { done(); }
 };
@@ -29208,10 +29210,10 @@ window._bgSave = async () => {
 /* ── tie a new / edited call, meeting or note to a group ───────────────── */
 function formPickHtml(dealId, cur){
   const gs = GS(D(dealId));
-  return `<div id="bg-form-pick" style="margin-bottom:.5rem"><label for="bg-form-sel" style="font-size:.7rem;color:#6b7280;display:block;margin-bottom:.2rem">Buyer group <span style="opacity:.8">— who this was with</span></label>
+  return `<div id="bg-form-pick" style="margin-bottom:.5rem"><label for="bg-form-sel" style="font-size:.7rem;color:#6b7280;display:block;margin-bottom:.2rem">CRM group <span style="opacity:.8">— who this was with</span></label>
     <select id="bg-form-sel" class="bg-formsel" onchange="if(this.value==='__add'){this.value='';window._bgEdit('${E(dealId)}','')}">
-      <option value="">${gs.length ? '— none / automatic —' : '— none —'}</option>${gs.map(g => `<option value="${E(g.id)}"${cur===g.id?' selected':''}>${E(g.name)} · ${E((BG_ST[g.status]||BG_ST.deciding).label)}</option>`).join('')}
-      ${cur==='__none' ? '<option value="__none" selected>Not a buyer group</option>' : ''}<option value="__add">＋ Add a group…</option></select></div>`;
+      <option value="">${gs.length ? '— none / automatic —' : '— none —'}</option>${gs.map(g => `<option value="${E(g.id)}"${cur===g.id?' selected':''}>${E(gLabel(g))} · ${E((BG_ST[g.status]||BG_ST.deciding).label)}</option>`).join('')}
+      ${cur==='__none' ? '<option value="__none" selected>Not a CRM group</option>' : ''}<option value="__add">＋ Add CRM groups…</option></select></div>`;
 }
 function injectFormPick(dealId, cur){
   const form = document.getElementById('pdw-log-form'); if (!form || form.classList.contains('hidden')) return;
@@ -29224,8 +29226,8 @@ window._bgFormPick = (forEdit) => {
   const s = document.getElementById('bg-form-sel'); if (!s) return {};
   const v = s.value === '__add' ? '' : s.value; const dealId = window._pdwDealId;
   const g = GS(D(dealId)).find(x => x.id === v);
-  if (forEdit) return { groupId: v, groupName: g ? g.name : '' };
-  return v ? { groupId: v, groupName: g ? g.name : '' } : {};
+  if (forEdit) return { groupId: v, groupName: g ? gName(g) : '' };
+  return v ? { groupId: v, groupName: g ? gName(g) : '' } : {};
 };
 const _origOpenLog = window._pdwOpenLog;
 if (typeof _origOpenLog === 'function') window._pdwOpenLog = function(dealId, type){
@@ -29247,9 +29249,10 @@ if (typeof _origSaveEdit === 'function') window._pdwSaveEdit = async function(){
   return r;
 };
 
-/* ── 📊 company-wide ────────────────────────────────────────────────────── */
+/* ── 📊 company-wide, by CRM group ──────────────────────────────────────── */
 window._bgStats = () => {
   _bgStyles();
+  try { if (typeof bootCRM === 'function') bootCRM(); } catch(_) {}
   const agg = new Map();
   (allDeals||[]).forEach(d => {
     const gs = GS(d); if (!gs.length) return;
@@ -29257,29 +29260,31 @@ window._bgStats = () => {
     const loiKeys = (Array.isArray(d.lois) ? d.lois : []).map(l => KEY(l && l.buyer)).filter(Boolean);
     const buyerKey = KEY(d.buyer || d.loiBuyer || '');
     gs.forEach(g => {
-      const k = g.key || KEY(g.name); if (!k) return;
-      const a = agg.get(k) || { name: g.name, last: '', deals: [], int:0, dec:0, pass:0, loi:0, buyer:0 };
+      const id = g.crmGroupId || g.id;
+      const a = agg.get(id) || { name: gLabel(g), last: '', deals: [], int:0, dec:0, pass:0, loi:0, buyer:0, keys: null };
+      if (!a.keys) { a.keys = new Set(); members(g).forEach(c => { [c.company, [c.firstName, c.lastName].filter(Boolean).join(' ')].forEach(x => { const k = KEY(x); if (k.length >= 4) a.keys.add(k); }); }); }
       const s = BG_ST[g.status] ? g.status : 'deciding';
       a[s === 'interested' ? 'int' : s === 'pass' ? 'pass' : 'dec']++;
-      const loi = loiKeys.some(x => x === k || x.includes(k) || (x.length >= 4 && k.includes(x)));
-      const buy = !!buyerKey && (buyerKey === k || buyerKey.includes(k) || (buyerKey.length >= 4 && k.includes(buyerKey)));
+      const hit = x => !!x && [...a.keys].some(k => x === k || x.includes(k));
+      const loi = loiKeys.some(hit), buy = hit(buyerKey);
       if (loi) a.loi++; if (buy) a.buyer++;
-      if ((g.sentAt || '') >= a.last) { a.last = g.sentAt || a.last; a.name = g.name; }
+      if ((g.sentAt || '') >= a.last) a.last = g.sentAt || a.last;
       a.deals.push({ id: d.id, lbl, stage: d.stage || '', s, sentAt: g.sentAt || '', loi, buy });
-      agg.set(k, a);
+      agg.set(id, a);
     });
   });
   const rows = [...agg.values()].sort((a,b) => b.deals.length - a.deals.length || (b.buyer - a.buyer) || (b.loi - a.loi) || (b.int - a.int) || a.name.localeCompare(b.name));
   const furthest = a => a.buyer ? '🏁 Buyer' : a.loi ? '📄 LOI' : a.int ? '🟢 Interested' : a.dec ? '🟡 Deciding' : '⚪ Passed';
   document.getElementById('bg-stats')?.remove();
   const ov = document.createElement('div'); ov.id = 'bg-stats'; ov.className = 'bg-ov fixed inset-0 flex items-center justify-center';
+  const nDeals = new Set(rows.flatMap(r => r.deals.map(x => x.id))).size;
   ov.innerHTML = `<div class="bg-modal" role="dialog" aria-modal="true" aria-labelledby="bg-st-h" style="width:min(920px,100%)">
-    <div class="bg-modal-h"><h2 id="bg-st-h">📊 Buyer groups — every card you can see</h2><button type="button" class="bg-x" aria-label="Close" onclick="document.getElementById('bg-stats').remove()">✕</button></div>
-    <div class="bg-modal-b">${rows.length ? `<div class="bg-muted" style="margin-bottom:.5rem">${rows.length} group${rows.length===1?'':'s'} across ${new Set(rows.flatMap(r => r.deals.map(x => x.id))).size} propert${rows.length===1?'y':'ies'}. Sorted by how many deals we've sent them. LOI / Buyer = their name is on an LOI or as the buyer on the card. Click a row for the deals.</div>
-      <div class="bg-tablewrap"><table class="bg-table"><thead><tr><th scope="col">Group</th><th scope="col">Deals sent</th><th scope="col">🟢</th><th scope="col">🟡</th><th scope="col">⚪</th><th scope="col">LOIs</th><th scope="col">Buyer</th><th scope="col">Furthest</th><th scope="col">Last sent</th></tr></thead><tbody>
+    <div class="bg-modal-h"><h2 id="bg-st-h">📊 CRM groups — every card you can see</h2><button type="button" class="bg-x" aria-label="Close" onclick="document.getElementById('bg-stats').remove()">✕</button></div>
+    <div class="bg-modal-b">${rows.length ? `<div class="bg-muted" style="margin-bottom:.5rem">${rows.length} CRM group${rows.length===1?'':'s'} across ${nDeals} propert${nDeals===1?'y':'ies'}, sorted by how many deals we've sent them. LOI / Buyer = a member or member's company is on an LOI or is the buyer on the card. Click a row for the deals.</div>
+      <div class="bg-tablewrap"><table class="bg-table"><thead><tr><th scope="col">CRM group</th><th scope="col">Deals sent</th><th scope="col">🟢</th><th scope="col">🟡</th><th scope="col">⚪</th><th scope="col">LOIs</th><th scope="col">Buyer</th><th scope="col">Furthest</th><th scope="col">Last sent</th></tr></thead><tbody>
       ${rows.map((a,i) => `<tr class="bg-row" tabindex="0" onclick="window._bgStatRow(${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window._bgStatRow(${i})}"><th scope="row">${E(a.name)}</th><td>${a.deals.length}</td><td>${a.int}</td><td>${a.dec}</td><td>${a.pass}</td><td>${a.loi}</td><td>${a.buyer}</td><td>${furthest(a)}</td><td>${E(fmtDay(a.last))}</td></tr>
         <tr class="bg-sub" id="bg-sub-${i}" hidden><td colspan="9">${a.deals.sort((x,y) => (y.sentAt||'').localeCompare(x.sentAt||'')).map(x => `<div><span class="bg-dot ${BG_ST[x.s].cls.replace('bg-st-','bg-k-')}" aria-hidden="true"></span><button type="button" class="bg-link" onclick="document.getElementById('bg-stats').remove();window.openPropertyDetail('${E(x.id)}')">${E(x.lbl)}</button> <span class="bg-muted">· ${E(x.stage)}${x.sentAt ? ' · sent ' + E(fmtDay(x.sentAt)) : ''}${x.loi ? ' · 📄 LOI' : ''}${x.buy ? ' · 🏁 buyer' : ''}</span></div>`).join('')}</td></tr>`).join('')}
-      </tbody></table></div>` : '<div class="bg-empty">No buyer groups on any card yet. Add them on each property card under 👥 Buyer Groups Sent To.</div>'}</div></div>`;
+      </tbody></table></div>` : '<div class="bg-empty">No CRM groups on any card yet. Add them on each property card under 👥 CRM Groups Sent To.</div>'}</div></div>`;
   ov.addEventListener('click', e => { if (e.target === ov) ov.remove(); });
   document.body.appendChild(ov);
 };
@@ -29354,6 +29359,9 @@ function _bgStyles(){
   .bg-ct{display:inline-flex;align-items:center;gap:.35rem;background:var(--surface-2);border:1px solid var(--border);border-radius:999px;padding:.2rem .3rem .2rem .65rem;font-size:.8rem}
   .bg-ct small{color:var(--text-2)} .bg-ct button{background:none;border:0;color:var(--text-2);cursor:pointer;width:1.6rem;height:1.6rem;border-radius:999px} .bg-ct button:hover{color:#b91c1c}
   .bg-cres{display:flex;flex-direction:column;gap:.15rem} .bg-cres button{text-align:left;background:none;border:1px solid transparent;border-radius:.45rem;padding:.4rem .55rem;font-size:.82rem;color:var(--text-1);cursor:pointer} .bg-cres button:hover,.bg-cres button:focus-visible{background:var(--surface-2);border-color:var(--border)} .bg-cres small{color:var(--text-2)}
+  .bg-glist{display:flex;flex-direction:column;gap:.1rem;max-height:min(46vh,360px);overflow:auto;border:1px solid var(--border);border-radius:.55rem;padding:.25rem}
+  .bg-grow{display:flex;align-items:center;gap:.55rem;padding:.45rem .5rem;border-radius:.4rem;cursor:pointer;font-size:.85rem;min-height:40px} .bg-grow:hover{background:var(--surface-2)} .bg-grow input{width:18px;height:18px;flex-shrink:0;accent-color:#047a72} .bg-gname{flex:1;font-weight:600}
+  .bg-btn:disabled{opacity:.5;cursor:not-allowed}
   .bg-btn{border:1px solid var(--border);background:var(--surface);color:var(--text-1);border-radius:.55rem;padding:.55rem 1rem;font-size:.85rem;font-weight:600;cursor:pointer;min-height:40px}
   .bg-btn-p{background:#047a72;border-color:#047a72;color:#fff} .bg-btn-p:hover{background:#03635c}
   .bg-tablewrap{overflow:auto} .bg-table{width:100%;border-collapse:collapse;font-size:.82rem}
