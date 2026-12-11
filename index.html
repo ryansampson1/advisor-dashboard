@@ -713,6 +713,20 @@ body {
 .pdw-col-side { flex: 0 0 340px; width: 340px; max-width: 100%; position: sticky; top: 0; }
 .pdw-col-side .att-chip { white-space: normal; word-break: break-word; }
 @media (max-width: 860px) { .pdw-col-side { flex-basis: 100%; width: 100%; position: static; } }
+/* CARDSCROLL-20261211 — Ryan: the card's two columns scroll on their own (desktop); phones keep one stacked scroll */
+.pdw-photo { margin: 0 -1.25rem 1rem; overflow: hidden; height: 180px; position: relative; }
+@media (min-width: 900px) {
+  #pdw-body { display: flex; flex-direction: column; overflow: hidden !important; }
+  #pdw-body > .pdw-cols { flex: 1 1 auto; min-height: 0; flex-wrap: nowrap; align-items: stretch; }
+  #pdw-body .pdw-col-main, #pdw-body .pdw-col-side { overflow-y: auto; overscroll-behavior: contain; max-height: 100%; position: static; padding-bottom: 1.25rem; }
+  #pdw-body .pdw-col-main { padding-right: .35rem; }
+  #pdw-body .pdw-col-side { border-left: 1px solid var(--border); padding-left: .35rem; }
+  #pdw-body .pdw-col-main::-webkit-scrollbar, #pdw-body .pdw-col-side::-webkit-scrollbar { width: 9px; }
+  #pdw-body .pdw-col-main::-webkit-scrollbar-thumb, #pdw-body .pdw-col-side::-webkit-scrollbar-thumb { background: rgba(107,114,128,.45); border-radius: 9px; border: 2px solid transparent; background-clip: padding-box; }
+  #pdw-body .pdw-col-main::-webkit-scrollbar-thumb:hover, #pdw-body .pdw-col-side::-webkit-scrollbar-thumb:hover { background-color: rgba(75,85,99,.7); }
+  html.dark #pdw-body .pdw-col-main::-webkit-scrollbar-thumb, html.dark #pdw-body .pdw-col-side::-webkit-scrollbar-thumb { background-color: rgba(166,173,186,.4); }
+  .pdw-photo { margin: .75rem 0 1rem; border-radius: 12px; }
+}
 #prop-detail-overlay {
   position: fixed; inset: 0; z-index: 9998;
   background: rgba(15,23,42,.55);
@@ -25990,14 +26004,14 @@ window.openPropertyDetail = (dealId) => {
     </div>` : '';
 
   body.innerHTML = `
+    <div class="pdw-cols">
+    <div class="pdw-col-main">
     ${primaryPhoto ? `
-    <!-- Primary Photo -->
-    <div style="margin:-1rem -1rem 1rem -1rem;border-radius:12px 12px 0 0;overflow:hidden;height:180px;position:relative">
+    <!-- Primary Photo (CARDSCROLL-20261211: inside the main column so it scrolls with it) -->
+    <div class="pdw-photo">
       <img src="${primaryPhoto}" alt="" style="width:100%;height:100%;object-fit:cover;display:block"/>
       <div style="position:absolute;inset:0;background:linear-gradient(to bottom,transparent 60%,rgba(0,0,0,.3) 100%)"></div>
     </div>` : ''}
-    <div class="pdw-cols">
-    <div class="pdw-col-main">
     <!-- DO NOT MARKET (DNM-20261016) -->
     ${_dnmShow(deal) ? `<div class="prop-section" id="pdw-dnm-section">
       <label for="pdw-dnm" style="display:flex;align-items:flex-start;gap:.65rem;min-height:44px;padding:.6rem .75rem;border-radius:.65rem;cursor:pointer;border:1.5px solid ${deal.doNotMarket?'rgba(220,38,38,.65)':'rgba(220,38,38,.28)'};background:${deal.doNotMarket?'rgba(220,38,38,.10)':'rgba(220,38,38,.03)'}">
@@ -26044,6 +26058,9 @@ window.openPropertyDetail = (dealId) => {
 
     <!-- Notes -->
     ${notesSection}
+
+    <!-- Buyer groups sent to (BUYERGRP-20261211) -->
+    ${window._bgSectionHtml ? window._bgSectionHtml(deal) : ''}
 
     <!-- Activity Log -->
     <div class="prop-section">
@@ -26942,6 +26959,7 @@ window._dealLogActivity = async (dealId, type, data = {}) => {
     ...( data.aiSummary    ? {aiSummary: true} : {} ),
     ...( data.contactId    ? {contactId: data.contactId, contactName: data.contactName||''} : {} ),   // LOGCALL-20261014
     ...( data.reportHidden ? {reportHidden: true} : {} ),   // LOGCALL-20261014: 'keep off the owner report'
+    ...( data.groupId ? {groupId: data.groupId, groupName: data.groupName||''} : {} ),   // BUYERGRP-20261211
   };
   // Write to deal sub-collection
   const _actRef = await addDoc(collection(_fbDb, 'deals', dealId, 'activities'), activity);
@@ -28511,6 +28529,7 @@ window._propLoadActivities = async (dealId, feedElId) => {
       const snap = await getDocs(q);
       snap.forEach(docSnap => {
         const a = { id: docSnap.id, ...docSnap.data() };
+        if (window._bgRaw) window._bgRaw(dealId, a);   // BUYERGRP-20261211
         const icon   = a.type === 'call'         ? '📞'
                      : a.type === 'meeting'      ? '📅'
                      : a.type === 'email'        ? '📧'
@@ -28542,12 +28561,13 @@ window._propLoadActivities = async (dealId, feedElId) => {
 
   if (!activities.length) {
     feedEl.innerHTML = '<span style="font-size:.75rem;color:#9ca3af;font-style:italic">No activity logged yet.</span>';
+    if (window._bgAfterFeed) window._bgAfterFeed(dealId, feedEl, []);   // BUYERGRP-20261211
     return;
   }
 
   const _fid = feedEl.id;
-  feedEl.innerHTML = activities.map(a => `
-    <div class="activity-item" style="display:flex;gap:.5rem;padding:.4rem 0;border-bottom:1px solid #f3f4f6">
+  feedEl.innerHTML = activities.map((a, _bgI) => `
+    <div class="activity-item" data-bg-i="${_bgI}" style="display:flex;gap:.5rem;padding:.4rem 0;border-bottom:1px solid #f3f4f6">
       <div class="activity-icon" style="font-size:1rem;width:1.25rem;flex-shrink:0;margin-top:.1rem">${a.icon}</div>
       <div style="flex:1;min-width:0">
         <div style="display:flex;align-items:flex-start;gap:.3rem">
@@ -28569,6 +28589,7 @@ window._propLoadActivities = async (dealId, feedElId) => {
         </div>
       </div>
     </div>`).join('');
+  if (window._bgAfterFeed) window._bgAfterFeed(dealId, feedEl, activities);   // BUYERGRP-20261211
 };
 
 /* MWWHO-20261124 (Ryan, from Austin): an email Terra filed on a card must say WHOSE mailbox it came from (so the advisor knows who
@@ -28692,7 +28713,7 @@ window._pdwOpenLog = (dealId, type) => {
 
 window._pdwSaveLog = async (dealId, type) => {
   const body = document.getElementById('pdw-log-body')?.value.trim() || '';
-  const data = { body };
+  const data = { body, ...(window._bgFormPick ? window._bgFormPick() : {}) };   // BUYERGRP-20261211
   if (type === 'note') {
     data.activityDate = document.getElementById('pdw-log-note-date')?.value || '';
   } else if (type === 'call') {
@@ -28788,7 +28809,7 @@ window._pdwSaveEdit = async () => {
   if (!state || !_fbDb || !_fbFns) return;
   const { dealId, activityId, type, feedElId } = state;
   const body = document.getElementById('pdw-log-body')?.value.trim() || '';
-  const patch = { body, updatedAt: Date.now() };
+  const patch = { body, updatedAt: Date.now(), ...(window._bgFormPick ? window._bgFormPick(true) : {}) };   // BUYERGRP-20261211
   if (type === 'call') {
     patch.callDate = document.getElementById('pdw-log-call-date')?.value || '';
     const dur = parseInt(document.getElementById('pdw-log-call-dur')?.value);
@@ -28844,6 +28865,514 @@ window._pdwDeleteActivity = async (dealId, activityId, feedElId) => {
     showToast('Failed to delete: ' + (e.message || e), 'error');
   }
 };
+
+/* ═══ BUYERGRP-20261211 · CARDSCROLL-20261211 ═══════════════════════════════════════════════════════════════
+   Ryan 2026-12-11.
+   1 · 👥 BUYER GROUPS SENT TO — a strip above Activity & Notes on every property card holding the groups the
+       opportunity went to (deal.buyerGroups). Each name is coloured by where they stand on THIS deal:
+       green = Interested · yellow = Still deciding · grey = Not interested (the dot opens the status menu).
+       Clicking a name filters Activity & Notes to that group's calls, meetings, notes and emails, so the last
+       thing you spoke about is on top without digging. Entries belong to a group when they were tagged to it
+       (👥 picker on each entry, and in the 📝/📞/📅 log forms) or, untagged, when an email address / company
+       domain of one of the group's contacts is on the email, the CRM contact on the entry works there, or the
+       group's name is in the text. Adding a group and changing its status leave a dated history line
+       (kept off the owner report). 📊 Company-wide rolls every card up: who we send deals to the most and who
+       goes furthest (interested → LOI → buyer on the card).
+   2 · Desktop (≥900px): the card's two columns scroll on their own — the activity column and the
+       Marketing / Attachments column each get their own scroll bar, so a long email list never has to be
+       scrolled past to reach the files. Phones keep the single stacked scroll. A refresh of the open card
+       keeps both scroll positions (rule 12 — nothing moves on its own).
+   Data: deal.buyerGroups = [{id, name, key, status:'interested'|'deciding'|'pass', sentAt, contacts:[{id,name,
+   email,company}], addedBy, addedByName, addedAt, statusAt, statusByName}] · activity.groupId / groupName
+   ('__none' = "not a buyer group", blocks the automatic match). No Firestore rule or worker change.            */
+(function(){
+const BG_ST = {
+  interested: { label:'Interested',     cls:'bg-st-int',  ord:0 },
+  deciding:   { label:'Still deciding', cls:'bg-st-dec',  ord:1 },
+  pass:       { label:'Not interested', cls:'bg-st-pass', ord:2 },
+};
+const BG_GENERIC = new Set(['gmail.com','googlemail.com','yahoo.com','hotmail.com','outlook.com','live.com','msn.com','icloud.com','me.com','mac.com','aol.com','comcast.net','att.net','verizon.net','bellsouth.net','tampabay.rr.com','rr.com','protonmail.com','proton.me','thedirtdog.com','eshenbaugh.com','eshenbaughland.com','rocwellventures.com','rocwelldev.com']);
+const NOGROUP_TYPES = ['stage_change','task','attachment'];
+const E = s => String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+const KEY = s => { const raw = String(s||'').toLowerCase().replace(/&/g,' and ').replace(/[.,'’()]/g,' ');
+  const k = raw.replace(/\b(llc|inc|incorporated|corp|corporation|co|company|ltd|lp|llp|pllc|pa|the|group|holdings|homes?)\b/g,' ').replace(/[^a-z0-9]+/g,' ').trim();
+  return k || raw.replace(/[^a-z0-9]+/g,' ').trim(); };
+const DOM = e => { const m = String(e||'').toLowerCase().match(/@([a-z0-9.-]+\.[a-z]{2,})$/); return m ? m[1] : ''; };
+const D = id => (allDeals||[]).find(d => d && d.id === id) || null;
+const GS = deal => (deal && Array.isArray(deal.buyerGroups)) ? deal.buyerGroups.filter(g => g && g.id) : [];
+const today = () => (window._elcLocalDateStr ? window._elcLocalDateStr() : new Date().toISOString().slice(0,10));
+const fmtDay = s => /^\d{4}-\d{2}-\d{2}$/.test(s||'') ? new Date(s+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}) : '';
+const me = () => ({ uid: (currentUser && currentUser.uid) || '', name: (currentUser && (currentUser.name || currentUser.displayName || currentUser.email)) || '' });
+const wordRe = s => new RegExp('(^|[^a-z0-9])' + s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&') + '($|[^a-z0-9])', 'i');
+const ST = { filter: { dealId:'', gid:'' }, acts: {}, raw: {}, keep: null };
+window._bgState = ST;
+
+/* ── activity → group ───────────────────────────────────────────────────── */
+window._bgRaw = (dealId, a) => { if (dealId && a && a.id) (ST.raw[dealId] = ST.raw[dealId] || {})[a.id] = a; };
+function addrs(r){
+  const s = [r.gmailFrom, r.gmailTo, r.gmailCc, r.mwEmailFrom, r.mwEmailCc, r.mwEmailTo].filter(Boolean).join(' ').toLowerCase();
+  const out = s.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g) || [];
+  if (r.contactId) { const c = (window.allContacts || (typeof allContacts!=='undefined'?allContacts:[]) || []).find(x => x && x.id === r.contactId); if (c && c.email) out.push(String(c.email).toLowerCase()); }
+  return out;
+}
+function contactOf(id){ try { return ((typeof allContacts!=='undefined' ? allContacts : window.allContacts) || []).find(x => x && x.id === id) || null; } catch(_) { return null; } }
+function matchOf(dealId, act){
+  if (!act || NOGROUP_TYPES.includes(act.type)) return null;
+  const gs = GS(D(dealId)); if (!gs.length) return null;
+  const r = (act.id && ST.raw[dealId] && ST.raw[dealId][act.id]) || {};
+  if (r.groupId === '__none') return null;
+  if (r.groupId) { const g = gs.find(x => x.id === r.groupId); if (g) return { g, how:'tag' }; }
+  const em = addrs(r);
+  if (em.length) {
+    for (const g of gs) { const ems = (g.contacts||[]).map(c => String(c.email||'').toLowerCase()).filter(Boolean); if (em.some(e => ems.includes(e))) return { g, how:'email' }; }
+    for (const g of gs) { const ds = (g.contacts||[]).map(c => DOM(c.email)).filter(d => d && !BG_GENERIC.has(d)); if (ds.length && em.some(e => ds.includes(DOM(e)))) return { g, how:'domain' }; }
+  }
+  if (r.contactId) {
+    for (const g of gs) if ((g.contacts||[]).some(c => c.id && c.id === r.contactId)) return { g, how:'contact' };
+    const c = contactOf(r.contactId); if (c && c.company) { const k = KEY(c.company); const g = gs.find(x => (x.key || KEY(x.name)) === k); if (g) return { g, how:'company' }; }
+  }
+  const txt = [act.text, act.gmailSubject, r.contactName, r.gmailFrom, r.mwEmailFrom, r.meetingTitle].filter(Boolean).join(' ').toLowerCase();
+  if (txt) for (const g of gs) {
+    const nm = String(g.name||'').trim().toLowerCase(); const k = g.key || KEY(g.name);
+    if ((nm.length >= 4 && wordRe(nm).test(txt)) || (k.length >= 4 && wordRe(k).test(txt))) return { g, how:'name' };
+    for (const c of (g.contacts||[])) { const cn = String(c.name||'').trim().toLowerCase(); if (cn.length >= 6 && cn.includes(' ') && wordRe(cn).test(txt)) return { g, how:'name' }; }
+  }
+  return null;
+}
+window._bgMatchOf = matchOf;
+
+/* ── the strip ──────────────────────────────────────────────────────────── */
+function chipHtml(dealId, g){
+  const st = BG_ST[g.status] || BG_ST.deciding; const on = ST.filter.dealId === dealId && ST.filter.gid === g.id;
+  const n = (ST.acts[dealId] && ST.acts[dealId].counts) ? (ST.acts[dealId].counts[g.id] || 0) : null;
+  const who = (g.contacts||[]).map(c => c.name || c.email).filter(Boolean).join(', ');
+  const tip = [st.label + (g.statusByName ? ' — ' + g.statusByName : ''), g.sentAt ? 'Sent ' + fmtDay(g.sentAt) : '', who].filter(Boolean).join(' · ');
+  return `<span class="bg-chip ${st.cls}${on?' bg-on':''}" data-bg-id="${E(g.id)}">`
+    + `<button type="button" class="bg-dotbtn" aria-haspopup="menu" aria-label="${E(g.name)} — ${E(st.label)}. Change status" title="${E(st.label)} — change" onclick="window._bgMenu(event,'${E(dealId)}','${E(g.id)}')"><span class="bg-dot" aria-hidden="true"></span></button>`
+    + `<button type="button" class="bg-name" aria-pressed="${on}" title="${E(tip)} — click to show only their calls & emails" onclick="window._bgFilter('${E(dealId)}','${E(g.id)}')">${E(g.name)}${n!=null?` <span class="bg-n">${n}</span>`:''}</button></span>`;
+}
+function blockHtml(deal){
+  const dealId = deal.id; const gs = GS(deal).slice().sort((a,b) => ((BG_ST[a.status]||BG_ST.deciding).ord - (BG_ST[b.status]||BG_ST.deciding).ord) || String(a.name).localeCompare(String(b.name)));
+  if (!gs.length) return `<div class="bg-empty">No groups yet — add each buyer group you send this property to. Click a name later to see only their calls and emails.</div>`;
+  const c = { interested:0, deciding:0, pass:0 }; gs.forEach(g => { c[BG_ST[g.status] ? g.status : 'deciding']++; });
+  const f = ST.filter.dealId === dealId ? gs.find(g => g.id === ST.filter.gid) : null;
+  const shown = f && ST.acts[dealId] && ST.acts[dealId].counts ? (ST.acts[dealId].counts[f.id] || 0) : 0;
+  return `<div class="bg-sum"><span><span class="bg-dot bg-k-int" aria-hidden="true"></span>${c.interested} interested</span><span><span class="bg-dot bg-k-dec" aria-hidden="true"></span>${c.deciding} still deciding</span><span><span class="bg-dot bg-k-pass" aria-hidden="true"></span>${c.pass} not interested</span></div>`
+    + `<div class="bg-chips" role="group" aria-label="Buyer groups — click a name to filter Activity & Notes">${gs.map(g => chipHtml(dealId, g)).join('')}</div>`
+    + (f ? `<div class="bg-fbar" role="status">Showing ${shown} ${shown===1?'entry':'entries'} for <b>${E(f.name)}</b> <button type="button" class="bg-link" onclick="window._bgFilter('${E(dealId)}','')">Show all</button></div>` : '');
+}
+window._bgSectionHtml = deal => {
+  if (!deal || !deal.id) return '';
+  _bgStyles();
+  return `<div class="prop-section" id="pdw-bg-section">
+      <div class="prop-section-title" style="display:flex;align-items:center;justify-content:space-between;gap:.5rem;flex-wrap:wrap">
+        <span>👥 Buyer Groups Sent To</span>
+        <span style="display:flex;gap:.35rem;flex-wrap:wrap">
+          <button type="button" class="prop-note-btn" style="padding:.2rem .55rem;background:#6b7280" onclick="window._bgStats()" title="Every card: who we send deals to the most and who goes furthest">📊 Company-wide</button>
+          <button type="button" class="prop-note-btn" style="padding:.2rem .55rem" onclick="window._bgEdit('${E(deal.id)}','')">＋ Add group</button>
+        </span>
+      </div>
+      <div id="pdw-bg-block">${blockHtml(deal)}</div>
+    </div>`;
+};
+function repaint(dealId){ const el = document.getElementById('pdw-bg-block'); const d = D(dealId); if (el && d && window._pdwDealId === dealId) el.innerHTML = blockHtml(d); }
+
+/* ── after the feed renders: match, count, tag pickers, filter ─────────── */
+function feedEl(){ return document.getElementById('pdw-activity-feed'); }
+function scan(dealId){
+  const fe = feedEl(); const rec = ST.acts[dealId]; if (!fe || !rec) return;
+  const counts = {};
+  fe.querySelectorAll('.activity-item[data-bg-i]').forEach(el => {
+    const a = rec.list[+el.dataset.bgI]; const m = a ? matchOf(dealId, a) : null;
+    el.dataset.bgG = m ? m.g.id : ''; if (m) counts[m.g.id] = (counts[m.g.id] || 0) + 1;
+    const sel = el.querySelector('select.bg-tagsel'); if (sel) { const o = sel.querySelector('option[value=""]'); if (o) o.textContent = m && m.how !== 'tag' ? '👥 Auto: ' + m.g.name : '👥 Buyer group…'; }
+  });
+  rec.counts = counts;
+}
+function applyFilter(dealId){
+  const fe = feedEl(); if (!fe) return;
+  const gid = ST.filter.dealId === dealId ? ST.filter.gid : '';
+  let shown = 0;
+  fe.querySelectorAll('.activity-item').forEach(el => { const hit = !gid || el.dataset.bgG === gid; el.style.display = hit ? '' : 'none'; if (hit) shown++; });
+  let note = document.getElementById('bg-feed-none');
+  if (gid && !shown) {
+    const g = GS(D(dealId)).find(x => x.id === gid);
+    if (!note) { note = document.createElement('div'); note.id = 'bg-feed-none'; note.className = 'bg-empty'; fe.appendChild(note); }
+    note.textContent = `Nothing tied to ${g ? g.name : 'this group'} yet — tag an entry with 👥, or add their email to the group (✏️ Edit) so their emails match on their own.`;
+    note.style.display = '';
+  } else if (note) note.remove();
+}
+function tagHtml(dealId, a){
+  const r = (ST.raw[dealId] && ST.raw[dealId][a.id]) || {}; const gs = GS(D(dealId)); const cur = r.groupId || '';
+  return `<label class="bg-tag"><span class="bg-sr">Buyer group for this entry</span><select class="bg-tagsel" onchange="window._bgTag('${E(dealId)}','${E(a.id)}',this)">`
+    + `<option value=""${cur===''?' selected':''}>👥 Buyer group…</option>`
+    + gs.map(g => `<option value="${E(g.id)}"${cur===g.id?' selected':''}>👥 ${E(g.name)}</option>`).join('')
+    + `<option value="__none"${cur==='__none'?' selected':''}>Not a buyer group</option></select></label>`;
+}
+window._bgAfterFeed = (dealId, fe, list) => {
+  try {
+    if (!fe || fe.id !== 'pdw-activity-feed') return;
+    ST.acts[dealId] = { list: list || [], counts: {} };
+    if (GS(D(dealId)).length) fe.querySelectorAll('.activity-item[data-bg-i]').forEach(el => {
+      const a = list[+el.dataset.bgI]; if (!a || !a.id || !['note','call','meeting','email'].includes(a.type)) return;
+      const host = el.children[1] && el.children[1].firstElementChild && el.children[1].firstElementChild.firstElementChild;
+      if (host && !host.querySelector('.bg-tag')) host.insertAdjacentHTML('beforeend', tagHtml(dealId, a));
+    });
+    scan(dealId); applyFilter(dealId); repaint(dealId); keepScroll(dealId, true);
+  } catch (e) { console.warn('[buyergroups] feed', e); }
+};
+window._bgFilter = (dealId, gid) => {
+  ST.filter = (gid && !(ST.filter.dealId === dealId && ST.filter.gid === gid)) ? { dealId, gid } : { dealId:'', gid:'' };
+  if (!ST.acts[dealId]) { repaint(dealId); return; }
+  applyFilter(dealId); repaint(dealId);
+  const sec = document.querySelector('#pdw-body .prop-section #pdw-activity-feed');
+  if (ST.filter.gid && sec) { const col = document.querySelector('#pdw-body .pdw-col-main'); const t = document.getElementById('pdw-bg-section');
+    if (col && t && getComputedStyle(col).overflowY === 'auto') col.scrollTo({ top: Math.max(0, t.offsetTop - col.offsetTop - 8), behavior:'smooth' });
+    else if (t) t.scrollIntoView({ block:'start', behavior:'smooth' }); }
+};
+window._bgTag = async (dealId, actId, sel) => {
+  if (!_fbDb || !_fbFns) { showToast('Not connected to database','error'); return; }
+  const v = sel.value; const g = GS(D(dealId)).find(x => x.id === v);
+  const r = (ST.raw[dealId] = ST.raw[dealId] || {})[actId] = (ST.raw[dealId][actId] || {});
+  const prev = { groupId: r.groupId || '', groupName: r.groupName || '' };
+  sel.disabled = true;
+  try {
+    const { doc, updateDoc } = _fbFns;
+    await updateDoc(doc(_fbDb, 'deals', dealId, 'activities', actId), { groupId: v, groupName: g ? g.name : '' });
+    r.groupId = v; r.groupName = g ? g.name : '';
+    scan(dealId); applyFilter(dealId); repaint(dealId);
+    showToast(v === '__none' ? 'Marked as not a buyer group' : g ? `Tied to ${g.name}` : 'Back to automatic matching', 'success');
+  } catch (e) { sel.value = prev.groupId; showToast('Could not save: ' + (e.message || e), 'error'); }
+  finally { sel.disabled = false; }
+};
+
+/* ── status menu ────────────────────────────────────────────────────────── */
+function closeMenu(){ const m = document.getElementById('bg-menu'); if (m) { const back = m._back; m.remove(); if (back && document.contains(back)) back.focus({ preventScroll:true }); } }
+window._bgMenu = (ev, dealId, gid) => {
+  ev.preventDefault(); ev.stopPropagation();
+  const was = document.getElementById('bg-menu'); if (was && was.dataset.gid === gid) { closeMenu(); return; } closeMenu();
+  const g = GS(D(dealId)).find(x => x.id === gid); if (!g) return; _bgStyles();
+  const btn = ev.currentTarget; const rc = btn.getBoundingClientRect();
+  const m = document.createElement('div'); m.id = 'bg-menu'; m.className = 'bg-menu'; m.setAttribute('role','menu'); m.setAttribute('aria-label', g.name + ' status'); m.dataset.gid = gid; m._back = btn;
+  m.innerHTML = Object.entries(BG_ST).map(([k,s]) => `<button type="button" role="menuitemradio" aria-checked="${(g.status||'deciding')===k}" class="${s.cls}" onclick="window._bgSetStatus('${E(dealId)}','${E(gid)}','${k}')"><span class="bg-dot" aria-hidden="true"></span>${s.label}${(g.status||'deciding')===k?' ✓':''}</button>`).join('')
+    + `<hr><button type="button" role="menuitem" onclick="window._bgEdit('${E(dealId)}','${E(gid)}')">✏️ Edit group &amp; contacts</button>`
+    + `<button type="button" role="menuitem" class="bg-danger" onclick="window._bgRemove('${E(dealId)}','${E(gid)}')">🗑 Remove from this card</button>`;
+  document.body.appendChild(m);
+  const w = m.offsetWidth, h = m.offsetHeight;
+  m.style.left = Math.max(8, Math.min(rc.left, innerWidth - w - 8)) + 'px';
+  m.style.top = (rc.bottom + h + 8 > innerHeight ? Math.max(8, rc.top - h - 4) : rc.bottom + 4) + 'px';
+  const items = [...m.querySelectorAll('button')]; (items.find(b => b.getAttribute('aria-checked') === 'true') || items[0]).focus();
+  m.addEventListener('keydown', e => {
+    const i = items.indexOf(document.activeElement);
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMenu(); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); items[(i+1) % items.length].focus(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); items[(i-1+items.length) % items.length].focus(); }
+    else if (e.key === 'Tab') closeMenu();
+  });
+};
+document.addEventListener('pointerdown', e => { const m = document.getElementById('bg-menu'); if (m && !m.contains(e.target)) { m._back = null; closeMenu(); } }, true);
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.getElementById('bg-menu')) { e.stopPropagation(); closeMenu(); } }, true);
+
+/* ── save helpers ───────────────────────────────────────────────────────── */
+async function saveGroups(dealId, list){
+  const clean = list.map(g => JSON.parse(JSON.stringify(g)));
+  await Store.updateDeal(dealId, { buyerGroups: clean, updatedAt: Date.now() });
+  const d = D(dealId); if (d) d.buyerGroups = clean;
+  repaint(dealId);
+}
+async function historyLine(dealId, g, body){
+  try { if (window._dealLogActivity) { await window._dealLogActivity(dealId, 'note', { body, groupId: g.id, groupName: g.name, reportHidden: true, source: 'buyergroup' }); await reloadFeed(dealId); } }
+  catch (e) { console.warn('[buyergroups] history', e); }
+}
+async function reloadFeed(dealId){
+  if (window._pdwDealId !== dealId || !feedEl()) return;
+  const col = document.querySelector('#pdw-body .pdw-col-main'); ST.keep = { dealId, m: col ? col.scrollTop : 0, s: null, until: Date.now() + 5000 };
+  await window._propLoadActivities(dealId, 'pdw-activity-feed');
+}
+window._bgSetStatus = async (dealId, gid, status) => {
+  closeMenu(); const d = D(dealId); const list = GS(d); const g = list.find(x => x.id === gid); if (!g || !BG_ST[status]) return;
+  if ((g.status || 'deciding') === status) return;
+  const prev = g.status || 'deciding'; const who = me();
+  const next = list.map(x => x.id === gid ? { ...x, status, statusAt: Date.now(), statusBy: who.uid, statusByName: who.name } : x);
+  try { await saveGroups(dealId, next); showToast(`${g.name}: ${BG_ST[status].label}`, 'success');
+    await historyLine(dealId, g, `👥 ${g.name} — ${BG_ST[prev].label} → ${BG_ST[status].label}`); }
+  catch (e) { showToast('Could not save: ' + (e.message || e), 'error'); }
+};
+window._bgRemove = async (dealId, gid) => {
+  closeMenu(); const list = GS(D(dealId)); const g = list.find(x => x.id === gid); if (!g) return;
+  if (!await elcConfirm(`Take ${g.name} off this card? Their calls and emails stay in Activity & Notes.`, { title:'Remove buyer group', okLabel:'Remove', danger:true })) return;
+  try {
+    await saveGroups(dealId, list.filter(x => x.id !== gid));
+    if (ST.filter.gid === gid) { ST.filter = { dealId:'', gid:'' }; }
+    scan(dealId); applyFilter(dealId); repaint(dealId);
+    showUndoToast(`${g.name} removed`, async () => { try { await saveGroups(dealId, GS(D(dealId)).concat([g])); scan(dealId); applyFilter(dealId); repaint(dealId); } catch (e) { showToast('Could not undo: ' + (e.message||e), 'error'); } });
+  } catch (e) { showToast('Could not remove: ' + (e.message || e), 'error'); }
+};
+
+/* ── add / edit dialog ──────────────────────────────────────────────────── */
+function allContactsSafe(){ try { return (typeof allContacts !== 'undefined' ? allContacts : window.allContacts) || []; } catch(_) { return []; } }
+function cName(c){ return [c.firstName, c.lastName].filter(Boolean).join(' ') || c.name || ''; }
+function nameSuggestions(){
+  const seen = new Map();
+  (allDeals||[]).forEach(d => GS(d).forEach(g => { const k = g.key || KEY(g.name); if (k && !seen.has(k)) seen.set(k, g.name); }));
+  allContactsSafe().forEach(c => { if (c && c.company) { const k = KEY(c.company); if (k && !seen.has(k)) seen.set(k, String(c.company).trim()); } });
+  return [...seen.values()].sort((a,b) => a.localeCompare(b)).slice(0, 3000);
+}
+window._bgEdit = (dealId, gid) => {
+  closeMenu(); _bgStyles();
+  try { if (typeof bootCRM === 'function') bootCRM(); } catch(_) {}
+  const deal = D(dealId); if (!deal) return;
+  const g = gid ? GS(deal).find(x => x.id === gid) : null;
+  const st = { dealId, gid, contacts: (g && g.contacts || []).map(c => ({ ...c })) };
+  window._bgDlg = st;
+  document.getElementById('bg-dlg')?.remove();
+  const ov = document.createElement('div'); ov.id = 'bg-dlg'; ov.className = 'bg-ov fixed inset-0 flex items-center justify-center';
+  const cur = g ? (g.status || 'deciding') : 'deciding';
+  ov.innerHTML = `<div class="bg-modal" role="dialog" aria-modal="true" aria-labelledby="bg-dlg-h">
+    <div class="bg-modal-h"><h2 id="bg-dlg-h">${g ? '✏️ ' + E(g.name) : '👥 Add a buyer group'}</h2><button type="button" class="bg-x" aria-label="Close" onclick="document.getElementById('bg-dlg').remove()">✕</button></div>
+    <div class="bg-modal-b">
+      <label class="bg-f"><span>Group / company</span><input id="bg-name" type="text" list="bg-names" autocomplete="off" value="${E(g ? g.name : '')}" placeholder="e.g. Lennar, NexMetro, Taylor Morrison"/></label>
+      <datalist id="bg-names">${nameSuggestions().map(n => `<option value="${E(n)}"></option>`).join('')}</datalist>
+      <fieldset class="bg-f"><legend>Where they stand</legend><div class="bg-radios">${Object.entries(BG_ST).map(([k,s]) => `<label class="bg-radio ${s.cls}"><input type="radio" name="bg-status" value="${k}"${cur===k?' checked':''}/><span class="bg-dot" aria-hidden="true"></span>${s.label}</label>`).join('')}</div></fieldset>
+      <label class="bg-f"><span>Date sent</span><input id="bg-sent" type="date" value="${E(g && g.sentAt || today())}" max="${today()}"/></label>
+      <div class="bg-f"><span>Contacts <small>— their emails tie incoming and outgoing mail to this group automatically</small></span>
+        <div id="bg-contacts" class="bg-cts"></div>
+        <input id="bg-cq" type="search" autocomplete="off" placeholder="Search the CRM, or type name &lt;email&gt; and press Enter" oninput="window._bgCSearch(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();window._bgCTyped(this.value)}"/>
+        <div id="bg-cres" class="bg-cres"></div>
+      </div>
+    </div>
+    <div class="bg-modal-f"><button type="button" class="bg-btn" onclick="document.getElementById('bg-dlg').remove()">Cancel</button><button type="button" id="bg-save" class="bg-btn bg-btn-p" onclick="window._bgSave()">${g ? 'Save' : 'Add group'}</button></div>
+  </div>`;
+  ov.addEventListener('click', e => { if (e.target === ov) ov.remove(); });
+  document.body.appendChild(ov); paintContacts();
+  setTimeout(() => document.getElementById('bg-name')?.focus(), 30);
+};
+function paintContacts(){
+  const st = window._bgDlg; const el = document.getElementById('bg-contacts'); if (!st || !el) return;
+  el.innerHTML = st.contacts.length ? st.contacts.map((c,i) => `<span class="bg-ct">${E(c.name || c.email)}${c.email && c.name ? ` <small>${E(c.email)}</small>` : ''}<button type="button" aria-label="Remove ${E(c.name || c.email)}" onclick="window._bgCDel(${i})">✕</button></span>`).join('') : '<span class="bg-muted">None yet</span>';
+}
+window._bgCDel = i => { const st = window._bgDlg; if (!st) return; st.contacts.splice(i, 1); paintContacts(); };
+window._bgCSearch = q => {
+  const el = document.getElementById('bg-cres'); if (!el) return; q = String(q||'').trim().toLowerCase();
+  if (q.length < 2) { el.innerHTML = ''; return; }
+  const hits = allContactsSafe().filter(c => c && [cName(c), c.company, c.email].filter(Boolean).join(' ').toLowerCase().includes(q)).slice(0, 8);
+  el.innerHTML = hits.length ? hits.map(c => `<button type="button" onclick="window._bgCPick('${E(c.id)}')"><b>${E(cName(c) || c.email || 'Contact')}</b>${c.company ? ' · ' + E(c.company) : ''}${c.email ? ` <small>${E(c.email)}</small>` : ''}</button>`).join('')
+    : `<div class="bg-muted">No CRM match — press Enter to add “${E(q)}” as typed.</div>`;
+};
+window._bgCPick = id => {
+  const st = window._bgDlg; const c = allContactsSafe().find(x => x && x.id === id); if (!st || !c) return;
+  if (!st.contacts.some(x => (x.id && x.id === c.id) || (c.email && x.email === String(c.email).toLowerCase())))
+    st.contacts.push({ id: c.id, name: cName(c), email: String(c.email||'').toLowerCase(), company: c.company || '' });
+  const nm = document.getElementById('bg-name'); if (nm && !nm.value.trim() && c.company) nm.value = c.company;
+  const q = document.getElementById('bg-cq'); if (q) q.value = ''; document.getElementById('bg-cres').innerHTML = ''; paintContacts();
+};
+window._bgCTyped = v => {
+  const st = window._bgDlg; v = String(v||'').trim(); if (!st || !v) return;
+  const em = (v.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i) || [''])[0].toLowerCase();
+  const name = v.replace(/<[^>]*>/g, '').replace(em, '').replace(/[,;]+/g, ' ').trim();
+  if (!em && !name) return;
+  st.contacts.push({ id: '', name, email: em, company: '' });
+  const q = document.getElementById('bg-cq'); if (q) q.value = ''; document.getElementById('bg-cres').innerHTML = ''; paintContacts();
+};
+window._bgSave = async () => {
+  const st = window._bgDlg; if (!st) return;
+  const name = (document.getElementById('bg-name')?.value || '').trim();
+  if (!name) { showToast('Enter the group or company name', 'error'); document.getElementById('bg-name')?.focus(); return; }
+  const pending = (document.getElementById('bg-cq')?.value || '').trim(); if (pending) window._bgCTyped(pending);
+  const status = (document.querySelector('#bg-dlg input[name="bg-status"]:checked') || {}).value || 'deciding';
+  const sentAt = document.getElementById('bg-sent')?.value || today();
+  const list = GS(D(st.dealId)); const key = KEY(name);
+  if (list.some(x => x.id !== st.gid && (x.key || KEY(x.name)) === key)) { showToast(`${name} is already on this card`, 'error'); return; }
+  const who = me(); const btn = document.getElementById('bg-save'); const done = (typeof elcBusy === 'function' && btn) ? elcBusy(btn, 'Saving…') : () => {};
+  let g, next, isNew = !st.gid, prevStatus = '';
+  if (isNew) {
+    g = { id: 'bg' + Date.now().toString(36) + Math.random().toString(36).slice(2,6), name, key, status, sentAt, contacts: st.contacts, addedBy: who.uid, addedByName: who.name, addedAt: Date.now(), statusAt: Date.now(), statusBy: who.uid, statusByName: who.name };
+    next = list.concat([g]);
+  } else {
+    const old = list.find(x => x.id === st.gid); if (!old) { done(); return; } prevStatus = old.status || 'deciding';
+    g = { ...old, name, key, sentAt, contacts: st.contacts, ...(prevStatus !== status ? { status, statusAt: Date.now(), statusBy: who.uid, statusByName: who.name } : {}) };
+    next = list.map(x => x.id === st.gid ? g : x);
+  }
+  try {
+    await saveGroups(st.dealId, next);
+    document.getElementById('bg-dlg')?.remove(); window._bgDlg = null;
+    if (ST.acts[st.dealId]) { scan(st.dealId); applyFilter(st.dealId); repaint(st.dealId); }
+    showToast(isNew ? `${name} added — ${BG_ST[status].label}` : `${name} saved`, 'success');
+    if (isNew) await historyLine(st.dealId, g, `👥 Sent to ${name}${sentAt && sentAt !== today() ? ' on ' + fmtDay(sentAt) : ''} — ${BG_ST[status].label}`);
+    else if (prevStatus !== status) await historyLine(st.dealId, g, `👥 ${name} — ${BG_ST[prevStatus].label} → ${BG_ST[status].label}`);
+    else await reloadFeed(st.dealId);   // contacts may have changed what matches
+  } catch (e) { showToast('Could not save: ' + (e.message || e), 'error'); }
+  finally { done(); }
+};
+
+/* ── tie a new / edited call, meeting or note to a group ───────────────── */
+function formPickHtml(dealId, cur){
+  const gs = GS(D(dealId));
+  return `<div id="bg-form-pick" style="margin-bottom:.5rem"><label for="bg-form-sel" style="font-size:.7rem;color:#6b7280;display:block;margin-bottom:.2rem">Buyer group <span style="opacity:.8">— who this was with</span></label>
+    <select id="bg-form-sel" class="bg-formsel" onchange="if(this.value==='__add'){this.value='';window._bgEdit('${E(dealId)}','')}">
+      <option value="">${gs.length ? '— none / automatic —' : '— none —'}</option>${gs.map(g => `<option value="${E(g.id)}"${cur===g.id?' selected':''}>${E(g.name)} · ${E((BG_ST[g.status]||BG_ST.deciding).label)}</option>`).join('')}
+      ${cur==='__none' ? '<option value="__none" selected>Not a buyer group</option>' : ''}<option value="__add">＋ Add a group…</option></select></div>`;
+}
+function injectFormPick(dealId, cur){
+  const form = document.getElementById('pdw-log-form'); if (!form || form.classList.contains('hidden')) return;
+  form.querySelector('#bg-form-pick')?.remove();
+  const ta = form.querySelector('#pdw-log-body'); if (!ta) return;
+  ta.insertAdjacentHTML('beforebegin', formPickHtml(dealId, cur));
+  const s = form.querySelector('#bg-form-sel'); if (s) s.dataset.initial = s.value;   // _pdwLogFormDirty ignores selects; the textarea carries dirtiness
+}
+window._bgFormPick = (forEdit) => {
+  const s = document.getElementById('bg-form-sel'); if (!s) return {};
+  const v = s.value === '__add' ? '' : s.value; const dealId = window._pdwDealId;
+  const g = GS(D(dealId)).find(x => x.id === v);
+  if (forEdit) return { groupId: v, groupName: g ? g.name : '' };
+  return v ? { groupId: v, groupName: g ? g.name : '' } : {};
+};
+const _origOpenLog = window._pdwOpenLog;
+if (typeof _origOpenLog === 'function') window._pdwOpenLog = function(dealId, type){
+  const r = _origOpenLog.apply(this, arguments);
+  try { injectFormPick(dealId, ST.filter.dealId === dealId ? ST.filter.gid : ''); } catch (e) { console.warn('[buyergroups] form', e); }
+  return r;
+};
+const _origEditAct = window._pdwEditActivity;
+if (typeof _origEditAct === 'function') window._pdwEditActivity = async function(dealId, activityId){
+  const r = await _origEditAct.apply(this, arguments);
+  try { const raw = ST.raw[dealId] && ST.raw[dealId][activityId]; injectFormPick(dealId, raw && raw.groupId || ''); } catch (e) { console.warn('[buyergroups] edit form', e); }
+  return r;
+};
+const _origSaveEdit = window._pdwSaveEdit;
+if (typeof _origSaveEdit === 'function') window._pdwSaveEdit = async function(){
+  const st = window._pdwEditState; const pick = window._bgFormPick(true);
+  const r = await _origSaveEdit.apply(this, arguments);
+  try { if (st && pick.groupId !== undefined && ST.raw[st.dealId] && ST.raw[st.dealId][st.activityId]) Object.assign(ST.raw[st.dealId][st.activityId], pick); } catch(_) {}
+  return r;
+};
+
+/* ── 📊 company-wide ────────────────────────────────────────────────────── */
+window._bgStats = () => {
+  _bgStyles();
+  const agg = new Map();
+  (allDeals||[]).forEach(d => {
+    const gs = GS(d); if (!gs.length) return;
+    const lbl = d.projectName || d.propertyAddress || 'Untitled property';
+    const loiKeys = (Array.isArray(d.lois) ? d.lois : []).map(l => KEY(l && l.buyer)).filter(Boolean);
+    const buyerKey = KEY(d.buyer || d.loiBuyer || '');
+    gs.forEach(g => {
+      const k = g.key || KEY(g.name); if (!k) return;
+      const a = agg.get(k) || { name: g.name, last: '', deals: [], int:0, dec:0, pass:0, loi:0, buyer:0 };
+      const s = BG_ST[g.status] ? g.status : 'deciding';
+      a[s === 'interested' ? 'int' : s === 'pass' ? 'pass' : 'dec']++;
+      const loi = loiKeys.some(x => x === k || x.includes(k) || (x.length >= 4 && k.includes(x)));
+      const buy = !!buyerKey && (buyerKey === k || buyerKey.includes(k) || (buyerKey.length >= 4 && k.includes(buyerKey)));
+      if (loi) a.loi++; if (buy) a.buyer++;
+      if ((g.sentAt || '') >= a.last) { a.last = g.sentAt || a.last; a.name = g.name; }
+      a.deals.push({ id: d.id, lbl, stage: d.stage || '', s, sentAt: g.sentAt || '', loi, buy });
+      agg.set(k, a);
+    });
+  });
+  const rows = [...agg.values()].sort((a,b) => b.deals.length - a.deals.length || (b.buyer - a.buyer) || (b.loi - a.loi) || (b.int - a.int) || a.name.localeCompare(b.name));
+  const furthest = a => a.buyer ? '🏁 Buyer' : a.loi ? '📄 LOI' : a.int ? '🟢 Interested' : a.dec ? '🟡 Deciding' : '⚪ Passed';
+  document.getElementById('bg-stats')?.remove();
+  const ov = document.createElement('div'); ov.id = 'bg-stats'; ov.className = 'bg-ov fixed inset-0 flex items-center justify-center';
+  ov.innerHTML = `<div class="bg-modal" role="dialog" aria-modal="true" aria-labelledby="bg-st-h" style="width:min(920px,100%)">
+    <div class="bg-modal-h"><h2 id="bg-st-h">📊 Buyer groups — every card you can see</h2><button type="button" class="bg-x" aria-label="Close" onclick="document.getElementById('bg-stats').remove()">✕</button></div>
+    <div class="bg-modal-b">${rows.length ? `<div class="bg-muted" style="margin-bottom:.5rem">${rows.length} group${rows.length===1?'':'s'} across ${new Set(rows.flatMap(r => r.deals.map(x => x.id))).size} propert${rows.length===1?'y':'ies'}. Sorted by how many deals we've sent them. LOI / Buyer = their name is on an LOI or as the buyer on the card. Click a row for the deals.</div>
+      <div class="bg-tablewrap"><table class="bg-table"><thead><tr><th scope="col">Group</th><th scope="col">Deals sent</th><th scope="col">🟢</th><th scope="col">🟡</th><th scope="col">⚪</th><th scope="col">LOIs</th><th scope="col">Buyer</th><th scope="col">Furthest</th><th scope="col">Last sent</th></tr></thead><tbody>
+      ${rows.map((a,i) => `<tr class="bg-row" tabindex="0" onclick="window._bgStatRow(${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window._bgStatRow(${i})}"><th scope="row">${E(a.name)}</th><td>${a.deals.length}</td><td>${a.int}</td><td>${a.dec}</td><td>${a.pass}</td><td>${a.loi}</td><td>${a.buyer}</td><td>${furthest(a)}</td><td>${E(fmtDay(a.last))}</td></tr>
+        <tr class="bg-sub" id="bg-sub-${i}" hidden><td colspan="9">${a.deals.sort((x,y) => (y.sentAt||'').localeCompare(x.sentAt||'')).map(x => `<div><span class="bg-dot ${BG_ST[x.s].cls.replace('bg-st-','bg-k-')}" aria-hidden="true"></span><button type="button" class="bg-link" onclick="document.getElementById('bg-stats').remove();window.openPropertyDetail('${E(x.id)}')">${E(x.lbl)}</button> <span class="bg-muted">· ${E(x.stage)}${x.sentAt ? ' · sent ' + E(fmtDay(x.sentAt)) : ''}${x.loi ? ' · 📄 LOI' : ''}${x.buy ? ' · 🏁 buyer' : ''}</span></div>`).join('')}</td></tr>`).join('')}
+      </tbody></table></div>` : '<div class="bg-empty">No buyer groups on any card yet. Add them on each property card under 👥 Buyer Groups Sent To.</div>'}</div></div>`;
+  ov.addEventListener('click', e => { if (e.target === ov) ov.remove(); });
+  document.body.appendChild(ov);
+};
+window._bgStatRow = i => { const r = document.getElementById('bg-sub-' + i); if (r) r.hidden = !r.hidden; };
+
+/* ── CARDSCROLL-20261211: keep both columns where the user left them across a card refresh ── */
+function cols(){ return { m: document.querySelector('#pdw-body .pdw-col-main'), s: document.querySelector('#pdw-body .pdw-col-side') }; }
+function keepScroll(dealId, fromFeed){
+  const k = ST.keep; if (!k || k.dealId !== dealId || Date.now() > k.until) { if (fromFeed) ST.keep = null; return; }
+  const c = cols();
+  if (c.m && k.m != null) c.m.scrollTop = k.m;
+  if (c.s && k.s != null) c.s.scrollTop = k.s;
+  if (fromFeed) ST.keep = null;
+}
+const _origOpen = window.openPropertyDetail;
+if (typeof _origOpen === 'function') window.openPropertyDetail = function(dealId){
+  const dr = document.getElementById('prop-detail-drawer');
+  const same = window._pdwDealId === dealId && dr && dr.classList.contains('open');
+  if (same) { const c = cols(); ST.keep = { dealId, m: c.m ? c.m.scrollTop : 0, s: c.s ? c.s.scrollTop : 0, until: Date.now() + 6000 }; }
+  else { ST.keep = null; if (ST.filter.dealId !== dealId) ST.filter = { dealId:'', gid:'' }; }
+  const r = _origOpen.apply(this, arguments);
+  if (same) { keepScroll(dealId, false); requestAnimationFrame(() => keepScroll(dealId, false)); }
+  return r;
+};
+
+/* ── styles (light + dark) ──────────────────────────────────────────────── */
+function _bgStyles(){
+  if (document.getElementById('bg-styles')) return;
+  const s = document.createElement('style'); s.id = 'bg-styles';
+  s.textContent = `
+  .bg-sum{display:flex;flex-wrap:wrap;gap:.25rem .9rem;font-size:.74rem;color:var(--text-2);margin:.1rem 0 .45rem}
+  .bg-sum>span{display:inline-flex;align-items:center;gap:.3rem}
+  .bg-chips{display:flex;flex-wrap:wrap;gap:.4rem}
+  .bg-chip{display:inline-flex;align-items:stretch;border-radius:999px;border:1.5px solid;overflow:hidden;font-size:.8rem;font-weight:600;line-height:1.2}
+  .bg-chip button{background:none;border:0;color:inherit;font:inherit;cursor:pointer;display:inline-flex;align-items:center}
+  .bg-dotbtn{padding:.3rem .2rem .3rem .55rem}
+  .bg-name{padding:.3rem .7rem .3rem .3rem;gap:.35rem}
+  .bg-n{font-size:.68rem;font-weight:700;border-radius:999px;padding:.05rem .4rem;background:rgba(0,0,0,.08)}
+  .bg-dot{display:inline-block;width:.7rem;height:.7rem;border-radius:50%;flex-shrink:0;background:currentColor}
+  .bg-st-int{color:#166534;background:rgba(22,163,74,.12);border-color:rgba(22,163,74,.55)} .bg-st-int .bg-dot,.bg-k-int{background:#16a34a}
+  .bg-st-dec{color:#854d0e;background:rgba(234,179,8,.18);border-color:rgba(202,138,4,.6)} .bg-st-dec .bg-dot,.bg-k-dec{background:#eab308}
+  .bg-st-pass{color:#4b5563;background:rgba(107,114,128,.12);border-color:rgba(107,114,128,.45)} .bg-st-pass .bg-dot,.bg-k-pass{background:#9ca3af}
+  .bg-chip.bg-on{box-shadow:0 0 0 2px var(--surface),0 0 0 4px #2563eb}
+  .bg-chip button:focus-visible,.bg-link:focus-visible,.bg-menu button:focus-visible,.bg-row:focus-visible,.bg-tagsel:focus-visible,.bg-formsel:focus-visible{outline:2px solid #2563eb;outline-offset:2px}
+  .bg-fbar{margin-top:.5rem;font-size:.78rem;color:var(--text-1);background:rgba(37,99,235,.08);border:1px solid rgba(37,99,235,.3);border-radius:.5rem;padding:.35rem .6rem;display:flex;align-items:center;gap:.4rem;flex-wrap:wrap}
+  .bg-link{background:none;border:0;color:#2563eb;font-weight:600;cursor:pointer;padding:0;font-size:inherit;text-decoration:underline}
+  .bg-empty{font-size:.78rem;color:var(--text-2);font-style:italic;padding:.25rem 0}
+  .bg-muted{font-size:.76rem;color:var(--text-2)}
+  .bg-tag{display:inline-block;margin-top:.3rem}
+  .bg-tagsel{font-size:.7rem;color:var(--text-2);background:var(--surface);border:1px solid var(--border);border-radius:.35rem;padding:.12rem .3rem;max-width:100%;cursor:pointer}
+  .bg-formsel{width:100%;border:1px solid var(--border);border-radius:.5rem;padding:.4rem .6rem;font-size:.82rem;background:var(--surface);color:var(--text-1);box-sizing:border-box}
+  .bg-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+  .bg-menu{position:fixed;z-index:10060;min-width:210px;background:var(--surface);color:var(--text-1);border:1px solid var(--border);border-radius:.7rem;box-shadow:0 12px 32px rgba(0,0,0,.22);padding:.3rem;display:flex;flex-direction:column}
+  .bg-menu button{display:flex;align-items:center;gap:.5rem;background:none;border:0;border-radius:.45rem;padding:.5rem .6rem;font-size:.82rem;font-weight:600;cursor:pointer;text-align:left;color:var(--text-1)}
+  .bg-menu button:hover{background:var(--surface-2)} .bg-menu hr{border:0;border-top:1px solid var(--border);margin:.25rem 0}
+  .bg-menu button.bg-st-int,.bg-menu button.bg-st-dec,.bg-menu button.bg-st-pass{background:none;border:0;color:var(--text-1)} .bg-menu button.bg-st-int:hover,.bg-menu button.bg-st-dec:hover,.bg-menu button.bg-st-pass:hover{background:var(--surface-2)}
+  .bg-menu .bg-danger{color:#b91c1c}
+  .bg-ov{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;z-index:10050;background:rgba(15,23,42,.55);padding:1rem}
+  .bg-modal{background:var(--surface);color:var(--text-1);border-radius:16px;width:min(560px,100%);max-height:calc(100vh - 2rem);display:flex;flex-direction:column;box-shadow:0 24px 80px rgba(0,0,0,.35)}
+  .bg-modal-h{display:flex;align-items:center;gap:.5rem;padding:.9rem 1.1rem;border-bottom:1px solid var(--border)} .bg-modal-h h2{font-size:1rem;font-weight:700;margin:0;flex:1}
+  .bg-x{background:none;border:0;font-size:1.2rem;color:var(--text-2);cursor:pointer;width:2.5rem;height:2.5rem;border-radius:999px} .bg-x:hover{background:var(--surface-2)}
+  .bg-modal-b{padding:1rem 1.1rem;overflow:auto;display:flex;flex-direction:column;gap:.85rem}
+  .bg-modal-f{display:flex;justify-content:flex-end;gap:.5rem;padding:.8rem 1.1rem;border-top:1px solid var(--border)}
+  .bg-f{display:flex;flex-direction:column;gap:.3rem;border:0;margin:0;padding:0;min-width:0}
+  .bg-f>span,.bg-f>legend{font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--text-2);padding:0}
+  .bg-f small{text-transform:none;letter-spacing:0;font-weight:500}
+  .bg-f input[type=text],.bg-f input[type=date],.bg-f input[type=search]{border:1px solid var(--border);border-radius:.55rem;padding:.55rem .7rem;font-size:.88rem;background:var(--surface);color:var(--text-1);min-height:40px;box-sizing:border-box;width:100%}
+  .bg-radios{display:flex;flex-wrap:wrap;gap:.4rem}
+  .bg-radio{display:inline-flex;align-items:center;gap:.4rem;border:1.5px solid;border-radius:999px;padding:.4rem .8rem;font-size:.82rem;font-weight:600;cursor:pointer}
+  .bg-radio input{position:absolute;opacity:0;pointer-events:none} .bg-radio:has(input:checked){box-shadow:0 0 0 2px var(--surface),0 0 0 4px #2563eb} .bg-radio:has(input:focus-visible){outline:2px solid #2563eb;outline-offset:3px}
+  .bg-cts{display:flex;flex-wrap:wrap;gap:.35rem}
+  .bg-ct{display:inline-flex;align-items:center;gap:.35rem;background:var(--surface-2);border:1px solid var(--border);border-radius:999px;padding:.2rem .3rem .2rem .65rem;font-size:.8rem}
+  .bg-ct small{color:var(--text-2)} .bg-ct button{background:none;border:0;color:var(--text-2);cursor:pointer;width:1.6rem;height:1.6rem;border-radius:999px} .bg-ct button:hover{color:#b91c1c}
+  .bg-cres{display:flex;flex-direction:column;gap:.15rem} .bg-cres button{text-align:left;background:none;border:1px solid transparent;border-radius:.45rem;padding:.4rem .55rem;font-size:.82rem;color:var(--text-1);cursor:pointer} .bg-cres button:hover,.bg-cres button:focus-visible{background:var(--surface-2);border-color:var(--border)} .bg-cres small{color:var(--text-2)}
+  .bg-btn{border:1px solid var(--border);background:var(--surface);color:var(--text-1);border-radius:.55rem;padding:.55rem 1rem;font-size:.85rem;font-weight:600;cursor:pointer;min-height:40px}
+  .bg-btn-p{background:#047a72;border-color:#047a72;color:#fff} .bg-btn-p:hover{background:#03635c}
+  .bg-tablewrap{overflow:auto} .bg-table{width:100%;border-collapse:collapse;font-size:.82rem}
+  .bg-table th,.bg-table td{padding:.45rem .5rem;border-bottom:1px solid var(--border);text-align:left;white-space:nowrap}
+  .bg-table thead th{font-size:.7rem;text-transform:uppercase;letter-spacing:.04em;color:var(--text-2)} .bg-table tbody th{font-weight:700;white-space:normal}
+  .bg-row{cursor:pointer} .bg-row:hover{background:var(--surface-2)} .bg-sub td{white-space:normal;background:var(--surface-2)} .bg-sub div{display:flex;align-items:center;gap:.4rem;padding:.15rem 0;flex-wrap:wrap}
+  html.dark .bg-st-int{color:#86efac;background:rgba(34,197,94,.14);border-color:rgba(74,222,128,.5)}
+  html.dark .bg-st-dec{color:#fde047;background:rgba(234,179,8,.14);border-color:rgba(250,204,21,.5)}
+  html.dark .bg-st-pass{color:#c4c9d2;background:rgba(156,163,175,.14);border-color:rgba(156,163,175,.45)}
+  html.dark .bg-n{background:rgba(255,255,255,.12)} html.dark .bg-link{color:#93c5fd} html.dark .bg-menu .bg-danger{color:#fca5a5}
+  html.dark .bg-fbar{background:rgba(96,165,250,.12);border-color:rgba(96,165,250,.35)}
+  html.dark .bg-chip.bg-on{box-shadow:0 0 0 2px var(--surface),0 0 0 4px #60a5fa}
+  @media (pointer:coarse){ .bg-dotbtn,.bg-name{min-height:44px} .bg-dotbtn{padding-left:.8rem;padding-right:.35rem} .bg-tagsel{min-height:36px;font-size:16px} .bg-menu button{min-height:44px} }
+  @media (max-width:767px){ .bg-f input,.bg-formsel,.bg-tagsel{font-size:16px} }`;
+  document.head.appendChild(s);
+}
+_bgStyles();
+})();
+/* end BUYERGRP-20261211 */
 
 // ── CRM Properties card: open inline log form ────────────────────────────────
 window._propOpenLog = (dealId, type) => {
