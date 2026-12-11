@@ -59811,6 +59811,159 @@ async function _mbNoteMulti(deal, ym, sent){
   }
 }
 /* ===== MCMULTI_BLOCK_END ===== */
+/* =======================================================
+   🏘 E-BLAST → EVERY LISTING IT FEATURED — marker MCASSIGN-20261211
+   Ryan 2026-12-11: the 11/16/26 multi-property e-blast was recorded in only ONE of its three listings' history.
+   Why: the "📧 E-blast sent on this site" note was written only (a) for listings in the Listing column, (b) during the
+   month of the send, and (c) when Terra's text matcher recognised that listing's section on its own. A listing in
+   LOI / Under Contract, an e-blast noticed after the month ended, or a section the matcher missed (e.g. "US 19" vs
+   "Commercial Way") got nothing — and ticking the e-blast by hand on one report never reached the other listings.
+   Now:
+     • 🏘 Featured listings… on every e-blast in the Choose pop-up (and it opens by itself after "Use selected" when a
+       multi-property e-blast is ticked): one row per featured property → pick the Terra listing. Save writes the
+       e-blast onto EACH listing's report for that month (report doc emailCampaignsAssigned[]) and logs the
+       "📧 E-blast sent on this site" note on each listing's history — once per listing per e-blast.
+     • Every report reads those assignments (that listing's own section, photo, text and clicks — as MCMULTI).
+     • The background e-blast check now notes every active listing (Listing, LOI, Signed LOI, Under Contract,
+       Closing — seller side), for this month AND last month, so November's e-blasts are caught in December.
+   ======================================================= */
+function _mrMcAssigned(rep){ return (rep&&Array.isArray(rep.emailCampaignsAssigned))?rep.emailCampaignsAssigned.filter(a=>a&&a.id):[]; }
+function _mrMcPrevYm(ym){ const [y,m]=String(ym).split('-').map(Number); const d=new Date(y,m-2,1); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0'); }
+/* The campaign as one listing's report shows it when a person assigned it: section n (1-based) or the whole e-blast (n=0). */
+function _mrMcLocalAt(c, n){
+  n=Number(n)||0;
+  if(!n || !_mrMcHasSections(c) || !c.sections[n-1]) return {...c};
+  const s=c.sections[n-1]; const clicks=(s.clicks==null||s.clicks==='')?null:Number(s.clicks);
+  return {...c, subject:s.title||c.subject||'', title:'', preview:'', image:s.image||c.image||'', uniqueClicks:clicks||0, clickRate:0,
+    sec:{n:s.n||n, of:c.sections.length, title:s.title||'', line:s.line||'', facts:s.facts||'', blurb:s.blurb||'', link:s.link||'', clicks, from:c.subject||''}};
+}
+/* Which section (if any) another listing has already been given, from the reports this session has loaded. */
+function _mrMcClaims(ym, id){
+  const out={}; const reps=(window._mrState&&window._mrState.reports)||{};
+  Object.keys(reps).forEach(k=>{ const [dealId,kym]=k.split('|'); if(kym!==ym) return; _mrMcAssigned(reps[k]).forEach(a=>{ if(a.id===id && !a.removed) out[dealId]=Number(a.n)||0; }); });
+  return out;   // {dealId: n}
+}
+/* Merge a listing's assignments into its campaign list (replace the auto-matched copy; drop a section someone gave to another listing). */
+function _mrMcWithAssigned(deal, base, asg, fresh, ym){
+  let out=(base||[]).slice();
+  if(ym){ out=out.filter(b=>{ if(!b||!b.sec||asg.some(a=>a.id===b.id)) return true; const cl=_mrMcClaims(ym,b.id); return !Object.keys(cl).some(did=>did!==deal.id && Number(cl[did])===Number(b.sec.n)); }); }
+  (asg||[]).forEach(a=>{
+    const i=out.findIndex(b=>b&&b.id===a.id);
+    if(a.removed){ if(i>=0) out.splice(i,1); return; }
+    const f=(fresh||[]).find(c=>c&&c.id===a.id); if(!f) return;
+    const local=_mrMcSlim(_mrMcLocalAt(f, a.n)); if(i>=0) out[i]=local; else out.push(local);
+  });
+  return out;
+}
+/* One "E-blast sent on this site" note per listing per e-blast (works on any listing — activities are open to every user). */
+async function _mrMcNoteOn(deal, c, n){
+  if(!deal||!deal.id||!c||!c.id) return false;
+  if((deal.mcBlastNoted||{})[c.id]) return false;
+  const loggedHere=Object.values(deal.mcBlastLog||{}).some(l=>l&&l.campaignId===c.id); if(loggedHere) return false;   // sent from Terra → already has its own note
+  try{ const {collection, query, where, getDocs}=_fbFns; const dup=await getDocs(query(collection(_fbDb,'deals',deal.id,'activities'), where('mcCampaignId','==',c.id))); if(!dup.empty) return false; }catch(e){ console.warn('[ma] dedup',e); return false; }
+  try{ const map={...(deal.mcBlastNoted||{}), [c.id]:Date.now()}; await Store.updateDeal(deal.id,{mcBlastNoted:map}); deal.mcBlastNoted=map; }catch(_){ }   // when allowed — guards a second runner; the activity query above is the real check
+  const loc=_mrMcLocalAt(c, n); const title=(loc.sec&&loc.sec.title)||c.subject||c.title||'';
+  await window._dealLogActivity(deal.id,'note',{ body:'📧 E-blast sent on this site: “'+title+'”'+(c.emailsSent?' — delivered to '+Number(c.emailsSent).toLocaleString('en-US')+' contacts':'')+'.', source:'mailchimp-blast', autoLogged:true, mcCampaignId:c.id, activityDate:_mrLocalDate(Date.parse(c.sendTime)||Date.now()) });
+  return true;
+}
+/* Background sweep: every active listing, this month + last month. */
+async function _mbNoteSweep(){
+  const st=window._mrState; if(!st || st.maSweeping) return 0; const ym=_mbYm(), months=[ym,_mrMcPrevYm(ym)];
+  const key=months.join(','); if(st.maSweptKey===key && Date.now()-(st.maSweptAt||0)<6*3600e3) return 0;
+  st.maSweeping=true; let n=0;
+  try{
+    const deals=(allDeals||[]).filter(d=>d && !d.archived && _mrIsActiveListing(d));
+    for(const m of months){
+      let all=[]; try{ all=await _mrMcCampaigns(m); }catch(e){ console.warn('[ma] campaigns',m,e.message); continue; }
+      if(!all.length) continue;
+      for(const d of deals){
+        try{ const rep=await _mrLoadReport(d.id, m); const asg=_mrMcAssigned(rep);
+          const list=await _mrMcForReport(d, m, rep);
+          for(const c of list){ if(!c||!c.id||c.pending) continue; if(String(c.sendTime||'').slice(0,7)!==m) continue;
+            const a=asg.find(x=>x.id===c.id&&!x.removed); if(!c.sec && !a) continue;   // multi-property sections + hand assignments
+            const full=all.find(x=>x.id===c.id)||c; if(await _mrMcNoteOn(d, full, a?a.n:(c.sec&&c.sec.n)||0)) n++; }
+        }catch(e){ console.warn('[ma] sweep',d.id,e); }
+      }
+    }
+    st.maSweptKey=key; st.maSweptAt=Date.now();
+  } finally { st.maSweeping=false; }
+  return n;
+}
+window._mbNoteSweep=_mbNoteSweep;
+/* ---- 🏘 Featured listings… pop-up ---- */
+window._mrMcAssignBtn=function(c){
+  if(!c||!c.id) return ''; const k=_mrMcHasSections(c)?c.sections.length:0;
+  return `<button type="button" class="mr-btn" style="margin-left:.4rem;font-size:.7rem;padding:.15rem .5rem;white-space:nowrap" onclick="event.preventDefault();event.stopPropagation();window._mrMcAssignOpen('${_mrEsc(c.id)}')" title="Put this e-blast on every Terra listing it featured">🏘 Featured listings${k>=2?' ('+k+')':''}…</button>`;
+};
+function _maDeals(){ return (allDeals||[]).filter(d=>d && !d.archived && _mrIsActiveListing(d)).sort((a,b)=>_mrDealName(a).localeCompare(_mrDealName(b))); }
+function _maOpt(d, sel){ return `<option value="${_mrEsc(d.id)}" ${sel?'selected':''}>${_mrEsc(_mrDealName(d))}${d.acres?' · '+_mrEsc(String(d.acres))+'± ac':''}${d.advisorName?' · '+_mrEsc(d.advisorName):''}</option>`; }
+window._mrMcAssignOpen=async function(id, ymArg){
+  const ed=window._mrState.editor; const ym=ymArg||(ed&&ed.ym); if(!ym) return;
+  let all=[]; try{ all=await _mrMcCampaigns(ym); }catch(e){ showToast('Mailchimp not reachable: '+e.message,'error',7000); return; }
+  const c=all.find(x=>x.id===id); if(!c){ showToast('That e-blast was not found in '+_mrMonthLabel(ym),'error'); return; }
+  const deals=_maDeals(); try{ await _mrPreloadReports(ym, deals); }catch(_){ }
+  const claims=_mrMcClaims(ym, id); const cur=ed&&ed.deal;
+  const secs=_mrMcHasSections(c)?c.sections:[];
+  _mrInjectStyles(); document.getElementById('ma-ov')?.remove();
+  let body='';
+  if(secs.length>=2){
+    const used=new Set();
+    const pre=secs.map((s,i)=>{ const n=i+1;
+      let did=Object.keys(claims).find(k=>Number(claims[k])===n)||'';
+      if(!did && cur){ const p=_mrMcSecPick(cur,{...c, sendTime:MR_MC_MULTI_FROM}); if(p&&p.status==='match'&&p.i===i) did=cur.id; }
+      if(!did){ let best=null; const ps=_mrMcSecPseudo(s); deals.forEach(d=>{ if(used.has(d.id)||claims[d.id]!=null) return; const r=_mrMcScoreDetail(d,ps,{full:true}); const sc=r.strong?r.s:Math.min(r.s,2.4); if(sc>=2.5&&!_mrMcConflicts(d,ps).length&&(!best||sc>best.sc)) best={d,sc}; }); if(best) did=best.d.id; }
+      if(did) used.add(did); return did; });
+    body=`<p class="mr-note" style="margin:0 0 .6rem">This e-blast featured <b>${secs.length} properties</b>. Pick the Terra listing for each — every listing you pick gets this e-blast on its ${_mrEsc(_mrMonthLabel(ym))} report (its own section only) and a note in its history.</p>
+      <div style="display:flex;flex-direction:column;gap:.45rem;max-height:56vh;overflow:auto">${secs.map((s,i)=>`<div style="display:flex;gap:.6rem;align-items:center;border:1px solid var(--border);border-radius:10px;padding:.45rem .6rem">${s.image?`<img src="${_mrEsc(s.image)}" alt="" style="width:64px;height:48px;object-fit:cover;border-radius:6px">`:`<div style="width:64px;height:48px;border-radius:6px;background:var(--bg)"></div>`}<div style="min-width:0;flex:1;font-size:.8rem;line-height:1.35"><div style="font-weight:600">${i+1}. ${_mrEsc(s.title||'Property '+(i+1))}</div><div class="mr-muted">${_mrEsc([s.line,s.facts].filter(Boolean).join(' · '))}</div></div><select class="ma-sel" data-n="${i+1}" style="max-width:300px;font-size:.78rem;padding:.3rem;border:1px solid var(--border);border-radius:8px;background:var(--surface,#fff);color:inherit"><option value="">— not a Terra listing —</option>${deals.map(d=>_maOpt(d, d.id===pre[i])).join('')}</select></div>`).join('')}</div>`;
+  } else {
+    const on=new Set(Object.keys(claims)); if(cur && !on.size) on.add(cur.id);
+    body=`<p class="mr-note" style="margin:0 0 .6rem">Tick every Terra listing this e-blast featured. Each one gets it on its ${_mrEsc(_mrMonthLabel(ym))} report and a note in its history.</p>
+      <input id="ma-q" placeholder="Filter listings…" oninput="const q=this.value.toLowerCase();document.querySelectorAll('.ma-row').forEach(r=>r.style.display=r.textContent.toLowerCase().includes(q)?'':'none')" style="width:100%;margin-bottom:.4rem;padding:.35rem .5rem;border:1px solid var(--border);border-radius:8px;background:var(--surface,#fff);color:inherit">
+      <div style="display:flex;flex-direction:column;gap:.2rem;max-height:50vh;overflow:auto">${deals.map(d=>`<label class="ma-row" style="display:flex;gap:.5rem;align-items:center;font-size:.8rem;padding:.25rem .4rem;border-radius:8px;cursor:pointer"><input type="checkbox" class="ma-chk" value="${_mrEsc(d.id)}" ${on.has(d.id)?'checked':''}>${_mrEsc(_mrDealName(d))}<span class="mr-muted">${d.acres?' · '+_mrEsc(String(d.acres))+'± ac':''}${d.advisorName?' · '+_mrEsc(d.advisorName):''}</span></label>`).join('')}</div>`;
+  }
+  const ov=document.createElement('div'); ov.className='mr-ov fixed inset-0 flex items-center justify-center'; ov.id='ma-ov'; ov.style.zIndex='10060';
+  ov.innerHTML=`<div class="mr-modal" style="width:min(820px,100%)" role="dialog" aria-label="Listings featured in this e-blast">
+    <div class="mr-modal-h"><h2>🏘 ${_mrEsc(c.subject||c.title||'E-blast')}</h2><span style="flex:1"></span><button class="mr-x" aria-label="Close" onclick="document.getElementById('ma-ov').remove()">✕</button></div>
+    <div class="mr-modal-b"><div class="mr-muted" style="font-size:.75rem;margin-bottom:.4rem">${_mrEsc(_mrFmtDateLong(Date.parse(c.sendTime)||0))} · ${Number(c.emailsSent||0).toLocaleString()} sent</div>${body}</div>
+    <div class="mr-modal-f"><span style="flex:1"></span><button class="mr-btn" onclick="document.getElementById('ma-ov').remove()">Cancel</button><button class="mr-btn mr-btn-primary" id="ma-save" onclick="window._mrMcAssignSave('${_mrEsc(id)}','${_mrEsc(ym)}',this)">Save to these listings</button></div></div>`;
+  document.body.appendChild(ov); ov.addEventListener('click',e=>{ if(e.target===ov) ov.remove(); });
+};
+window._mrMcAssignSave=async function(id, ym, btn){
+  let all=[]; try{ all=await _mrMcCampaigns(ym); }catch(e){ showToast('Mailchimp not reachable: '+e.message,'error',7000); return; }
+  const c=all.find(x=>x.id===id); if(!c) return;
+  const want={};   // dealId → n
+  document.querySelectorAll('#ma-ov .ma-sel').forEach(s=>{ if(s.value) want[s.value]=Number(s.dataset.n)||0; });
+  document.querySelectorAll('#ma-ov .ma-chk:checked').forEach(k=>{ want[k.value]=0; });
+  const sels=[...document.querySelectorAll('#ma-ov .ma-sel')].map(s=>s.value).filter(Boolean);
+  if(new Set(sels).size!==sels.length){ showToast('The same listing is picked for two properties — each listing can be one property in the e-blast.','warning',7000); return; }
+  const before=_mrMcClaims(ym, id); const done=elcBusy(btn,'Saving…'); let saved=0, noted=0, failed=[];
+  try{
+    const ids=new Set([...Object.keys(want), ...Object.keys(before)]);
+    for(const did of ids){
+      const d=(allDeals||[]).find(x=>x.id===did); if(!d) continue;
+      try{ const rep=await _mrLoadReport(did, ym); const keep=_mrMcAssigned(rep).filter(a=>a.id!==id);
+        if(did in want){ keep.push({id, n:want[did], title:(_mrMcLocalAt(c,want[did]).sec||{}).title||c.subject||'', by:currentUser?.uid||'', byName:currentUser?.name||'', at:Date.now()}); }
+        else keep.push({id, removed:true, by:currentUser?.uid||'', byName:currentUser?.name||'', at:Date.now()});   // un-assigned: keep it off this report even if the matcher would take it
+        await _mrSaveReport(did, ym, {emailCampaignsAssigned:keep}); saved++;
+        if(did in want && await _mrMcNoteOn(d, c, want[did])) noted++;
+        const st=window._mrState; if(st&&st.mb) delete st.mb[did+'|'+ym];
+      }catch(e){ console.error('[ma] save',did,e); failed.push(_mrDealName(d)); }
+    }
+    const ed=window._mrState.editor;
+    if(ed && ed.ym===ym && ids.has(ed.dealId)){ ed.rep=window._mrState.reports[ed.dealId+'|'+ym]||ed.rep;
+      ed.emailCampaigns=_mrMcWithAssigned(ed.deal, ed.emailCampaigns||[], _mrMcAssigned(ed.rep), all, ym);
+      try{ await _mrMcSecClicks(ed.emailCampaigns); }catch(_){ } _mrMcMergeRows(ed.emailCampaigns);
+      const b=document.getElementById('mr-mc-summary'); if(b) b.innerHTML=_mrMcSummaryHtml(); }
+    document.getElementById('ma-ov')?.remove();
+    showToast('🏘 E-blast saved to '+Object.keys(want).length+' listing'+(Object.keys(want).length===1?'':'s')+(noted?' · '+noted+' history note'+(noted===1?'':'s')+' added':'')+(failed.length?' · could not save: '+failed.join(', '):''), failed.length?'warning':'success', 7000);
+  } finally { done(); }
+};
+/* After "Use selected": a ticked multi-property e-blast opens the pop-up so its other listings get it too. */
+window._mrMcAssignAfterPick=function(ed, ids){
+  if(!ed||!ids) return; const c=(window._mrMcAll||[]).find(x=>ids.has(x.id) && _mrMcHasSections(x) && Object.keys(_mrMcClaims(ed.ym,x.id)).length<x.sections.length);
+  if(c) setTimeout(()=>window._mrMcAssignOpen(c.id, ed.ym), 250);
+};
+/* ===== MCASSIGN_BLOCK_END ===== */
 /* Full verdict for one campaign against one listing. status: match | conflict | promo | none */
 function _mrMcVerdict(deal, c){
   if(_mrMcMulti(c)){ const p=_mrMcSecPick(deal,c); return {score:p.score, conflicts:p.conflicts||[], status:p.status, facts:p.facts, sec:p.i, multi:true}; }   // MCMULTI-20261111
@@ -60458,6 +60611,7 @@ async function _mrMcForReport(deal, ym, rep){
   const pinned=(rep&&Array.isArray(rep.emailCampaignsPinned))?rep.emailCampaignsPinned:[];
   if(pinned.length){ if(!fresh.length){ try{ fresh=await _mrMcCampaigns(ym); }catch(_){ } }
     pinned.forEach(p=>{ if(!p||!p.id||base.some(b=>b.id===p.id)) return; const f=fresh.find(c=>c.id===p.id); base.push(f?_mrMcSlim(_mrMcLocal(deal,f)):_mrMcSlim(p)); }); }
+  { const asg=_mrMcAssigned(rep); if(asg.length||base.some(b=>b&&b.sec)){ if(!fresh.length){ try{ fresh=await _mrMcCampaigns(ym); }catch(_){ } } base=_mrMcWithAssigned(deal, base, asg, fresh, ym); } }   // MCASSIGN-20261211
   base.forEach(e=>{ if(e.sec) e.sec={...e.sec, clicks:null}; }); try{ await _mrMcSecClicks(base); }catch(_){ }   // MCMULTI-20261111 — fresh clicks on this listing's links
   return base;
 }
@@ -60487,9 +60641,10 @@ function _mrMcMergeRows(list){
 // Called when the editor opens: auto-match (unless a pick was saved) and show the summary.
 window._mrMcAutoFill=async function(){
   const ed=window._mrState.editor; if(!ed) return; const box=document.getElementById('mr-mc-summary'); if(!box) return;
-  if(ed.emailCampaignsPicked){ box.innerHTML=_mrMcSummaryHtml(); return; }
+  if(ed.emailCampaignsPicked){ const asg=_mrMcAssigned(ed.rep); if(asg.some(a=>a.removed?(ed.emailCampaigns||[]).some(c=>c.id===a.id):!(ed.emailCampaigns||[]).some(c=>c.id===a.id))){ try{ const all=await _mrMcCampaigns(ed.ym); ed.emailCampaigns=_mrMcWithAssigned(ed.deal, ed.emailCampaigns||[], asg, all, ed.ym); try{ await _mrMcSecClicks(ed.emailCampaigns); }catch(_){ } _mrMcMergeRows(ed.emailCampaigns); }catch(_){ } }   // MCASSIGN-20261211
+    box.innerHTML=_mrMcSummaryHtml(); return; }
   box.innerHTML='<span class="mr-muted">Checking Mailchimp for this month’s e-blasts…</span>';
-  try{ const all=await _mrMcCampaigns(ed.ym); if(window._mrState.editor!==ed) return; ed.emailCampaigns=_mrMcMatch(ed.deal,all).map(_mrMcSlim); try{ await _mrMcSecClicks(ed.emailCampaigns); }catch(_){ } ed.mcReview=_mrMcNearMisses(ed.deal,all); ed.mcError=''; _mrMcMergeRows(ed.emailCampaigns); }
+  try{ const all=await _mrMcCampaigns(ed.ym); if(window._mrState.editor!==ed) return; ed.emailCampaigns=_mrMcWithAssigned(ed.deal, _mrMcMatch(ed.deal,all).map(_mrMcSlim), _mrMcAssigned(ed.rep), all, ed.ym); try{ await _mrMcSecClicks(ed.emailCampaigns); }catch(_){ } ed.mcReview=_mrMcNearMisses(ed.deal,all); ed.mcError=''; _mrMcMergeRows(ed.emailCampaigns); }
   catch(e){ ed.mcError=e.message; }
   box.innerHTML=_mrMcSummaryHtml()+_mrMcNearHtml(ed);   // MCVERIFY-20261016
 };
@@ -60504,7 +60659,7 @@ window._mrOpenMcPicker=async function(btn){
     <div class="mr-modal-h"><h2>📧 ${_mrEsc(_mrMonthLabel(ed.ym))} e-blasts — ${_mrEsc(_mrDealName(ed.deal))}</h2><span style="flex:1"></span><button class="mr-x" aria-label="Close" onclick="document.getElementById('mr-mc-ov').remove()">✕</button></div>
     <div class="mr-modal-b">
       <p class="mr-note" style="margin:0 0 .6rem">${all.length} campaign${all.length===1?'':'s'} went out through Mailchimp in ${_mrEsc(_mrMonthLabel(ed.ym))}. Tick the ones about this listing — likely matches are listed first and pre-ticked.</p>
-      ${all.length?`<div style="display:flex;flex-direction:column;gap:.4rem;max-height:52vh;overflow:auto">${scored.map(({c,s})=>`<label style="display:flex;gap:.6rem;align-items:center;border:1px solid var(--border);border-radius:10px;padding:.4rem .6rem;cursor:pointer;${s>=2.5?'background:rgba(79,195,201,.08)':''}"><input type="checkbox" class="mr-mc-pick" value="${_mrEsc(c.id)}" ${chosen.has(c.id)||(!ed.emailCampaignsPicked&&s>=2.5)?'checked':''}>${c.image?`<img src="${_mrEsc(c.image)}" alt="" style="width:64px;height:48px;object-fit:cover;border-radius:6px">`:`<div style="width:64px;height:48px;border-radius:6px;background:var(--bg)"></div>`}<div style="min-width:0;font-size:.8rem;line-height:1.35"><div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${_mrEsc(c.subject||c.title)}</div><div class="mr-muted">${_mrEsc(_mrFmtDateLong(Date.parse(c.sendTime)||0))} · ${Number(c.emailsSent||0).toLocaleString()} sent · ${c.openRate||0}% opened · ${c.clickRate||0}% clicked${_mrCleanSeg(c.segment)?' · '+_mrEsc(_mrCleanSeg(c.segment)):''}</div>${_mrMcWhyHtml(ed.deal,c)}</div>${s>=2.5?'<span style="margin-left:auto;font-size:.7rem;color:#047857;background:#d1fae5;border-radius:999px;padding:.1rem .5rem;white-space:nowrap">likely match</span>':''}</label>`).join('')}</div>`:'<p class="mr-muted">Nothing was sent through Mailchimp this month.</p>'}
+      ${all.length?`<div style="display:flex;flex-direction:column;gap:.4rem;max-height:52vh;overflow:auto">${scored.map(({c,s})=>`<label style="display:flex;gap:.6rem;align-items:center;border:1px solid var(--border);border-radius:10px;padding:.4rem .6rem;cursor:pointer;${s>=2.5?'background:rgba(79,195,201,.08)':''}"><input type="checkbox" class="mr-mc-pick" value="${_mrEsc(c.id)}" ${chosen.has(c.id)||(!ed.emailCampaignsPicked&&s>=2.5)?'checked':''}>${c.image?`<img src="${_mrEsc(c.image)}" alt="" style="width:64px;height:48px;object-fit:cover;border-radius:6px">`:`<div style="width:64px;height:48px;border-radius:6px;background:var(--bg)"></div>`}<div style="min-width:0;font-size:.8rem;line-height:1.35"><div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${_mrEsc(c.subject||c.title)}</div><div class="mr-muted">${_mrEsc(_mrFmtDateLong(Date.parse(c.sendTime)||0))} · ${Number(c.emailsSent||0).toLocaleString()} sent · ${c.openRate||0}% opened · ${c.clickRate||0}% clicked${_mrCleanSeg(c.segment)?' · '+_mrEsc(_mrCleanSeg(c.segment)):''}</div>${_mrMcWhyHtml(ed.deal,c)}</div>${window._mrMcAssignBtn?window._mrMcAssignBtn(c):''}${s>=2.5?'<span style="margin-left:auto;font-size:.7rem;color:#047857;background:#d1fae5;border-radius:999px;padding:.1rem .5rem;white-space:nowrap">likely match</span>':''}</label>`).join('')}</div>`:'<p class="mr-muted">Nothing was sent through Mailchimp this month.</p>'}
     </div>
     <div class="mr-modal-f"><span style="flex:1"></span><button class="mr-btn" onclick="document.getElementById('mr-mc-ov').remove()">Cancel</button><button class="mr-btn mr-btn-primary" onclick="window._mrMcApplyPick()">Use selected</button></div></div>`;
   document.body.appendChild(ov); ov.addEventListener('click',e=>{ if(e.target===ov) ov.remove(); });
@@ -60513,9 +60668,11 @@ window._mrOpenMcPicker=async function(btn){
 window._mrMcApplyPick=function(){
   const ed=window._mrState.editor; if(!ed) return; const ids=new Set([...document.querySelectorAll('.mr-mc-pick:checked')].map(i=>i.value));
   ed.emailCampaigns=(window._mrMcAll||[]).filter(c=>ids.has(c.id)).map(c=>_mrMcSlim(_mrMcLocal(ed.deal,c))); ed.emailCampaignsPicked=true; ed.mcError='';   // MCMULTI-20261111
+  { const asg=_mrMcAssigned(ed.rep); ed.emailCampaigns=ed.emailCampaigns.map(e=>{ const a=asg.find(x=>x.id===e.id&&!x.removed); const f=a&&(window._mrMcAll||[]).find(c=>c.id===e.id); return f?_mrMcSlim(_mrMcLocalAt(f,a.n)):e; }); }   // MCASSIGN-20261211 — this listing's own assignment wins
   _mrMcSecClicks(ed.emailCampaigns).then(()=>{ const b=document.getElementById('mr-mc-summary'); if(b&&window._mrState.editor===ed) b.innerHTML=_mrMcSummaryHtml(); }).catch(()=>{});
   const added=_mrMcMergeRows(ed.emailCampaigns); document.getElementById('mr-mc-ov')?.remove();
   const box=document.getElementById('mr-mc-summary'); if(box) box.innerHTML=_mrMcSummaryHtml();
+  try{ window._mrMcAssignAfterPick(ed, ids); }catch(_){ }   // MCASSIGN-20261211
   showToast(ed.emailCampaigns.length+' e-blast'+(ed.emailCampaigns.length===1?'':'s')+' selected'+(added?' · '+added+' row'+(added===1?'':'s')+' added to the table':'')+' — save the draft to keep this','success',5000);
 };
 /* ===== MCREPORT_BLOCK_END ===== */
@@ -60806,6 +60963,7 @@ window._mbRun=async function(opts){
         }
       }catch(e){ console.error('[mb]',d.id,e); result.errors.push(_mrDealName(d)+': '+e.message); }
     }
+    try{ result.noted=await _mbNoteSweep(); }catch(e){ console.warn('[ma] sweep',e); }   // MCASSIGN-20261211
   } finally { st.mbRunning=false; st.mbLastRun={at:Date.now(), ym, ...result}; }
   if(!opts.silent){ const bits=[]; if(result.created) bits.push(result.created+' listing'+(result.created===1?'':'s')+' → e-blast tasks created'); if(result.closed) bits.push(result.closed+' task'+(result.closed===1?'':'s')+' closed (e-blast found)'); if(result.auto) bits.push(result.auto+' resent automatically'); if(result.autoSkipped.length) bits.push(result.autoSkipped.length+' could not auto-resend (no prior e-blast)'); if(result.errors.length) bits.push(result.errors.length+' error'+(result.errors.length===1?'':'s')); showToast(bits.length?bits.join(' · '):'Every active listing already has an e-blast this month ✓', result.errors.length?'warning':'success', 7000); }
   if(currentView==='monthlyReports' && window._mrRenderRows) window._mrRenderRows();
