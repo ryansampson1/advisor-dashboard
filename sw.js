@@ -1,4 +1,4 @@
-const CACHE = 'elc-v723';
+const CACHE = 'elc-v724';
 const PRECACHE = [
   '/advisor-dashboard/',
   '/advisor-dashboard/index.html',
