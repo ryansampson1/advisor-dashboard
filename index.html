@@ -45918,7 +45918,7 @@ function viewEOS(sub='rocks'){
         'Gusto contractors, non-advisor — '+fmt$(f.contractorsOther||0),
         f.rampMissing ? '⚠️ Ramp spend — NOT INCLUDED (Ramp was unavailable at sync; fills in on the next sync)' : 'Ramp spend (cards, bills, reimbursements) — '+fmt$(f.ramp||0),   // RAMPGAP-20261214
         '<b>Expenses — '+fmt$(f.expenses||0)+'</b>',
-        'Advisor commissions paid (Gusto) — '+fmt$(f.commissions||0),
+        'Advisor commissions paid (Gusto, by pay date — Profit uses the commission on the week\'s revenue) — '+fmt$(f.commissions||0),   // PROFITACC-20261214
         'Synced '+(f.syncedAt?new Date(f.syncedAt).toLocaleDateString('en-US',{month:'short',day:'numeric'}):'')]);
       const expCell = w => {
         const e = expOf(w.key);
@@ -45952,11 +45952,11 @@ function viewEOS(sub='rocks'){
       // Gusto sync fall back to the Pay-tab ladder estimate on that week's revenue.
       const sMoney = n => (n<0?'−':'')+fmtM$(Math.abs(n));
       const sMoneyF = n => (n<0?'−':'')+fmt$(Math.abs(n));
-      const commOf = w => {
-        const f = finW(w.key);
-        if(f && f.commissions!=null) return {v:Number(f.commissions)||0, src:'gusto', f};
-        return {v:Math.max(0, w.revenue.v - w.net.v), src:'est', f};
-      };
+      // PROFITACC-20261214 — Ryan: commissions come out in the SAME week the revenue came in,
+      // paid or not (Blue Beacon closed and its commission never showed). So the commission is
+      // the Pay-tab payout on exactly the deals / payments counted in that week's revenue — never
+      // Gusto's pay-date total, which lands in a later week. Gusto's figure stays in the tooltip.
+      const commOf = w => ({v:Math.max(0, w.revenue.v - w.net.v), src:'accrued', f:finW(w.key)});
       const profitCell = (rev, comm, commSrc, expV, expHas, sub, items, f) => {
         const p = rev - comm - (expHas ? expV : 0);
         const margin = rev>0 ? Math.round(p/rev*100) : null;
@@ -45964,13 +45964,13 @@ function viewEOS(sub='rocks'){
         const tone = !expHas || rev<=0 ? (expHas && p<0 ? 'neg' : 'neutral') : (margin >= ADMIN_L10_GOALS.netMargin ? 'pos' : 'neg');
         const box = tone==='pos' ? 'bg-green-50 border-green-200' : tone==='neg' ? 'bg-red-50 border-red-200' : 'bg-gray-50 border-gray-200';
         const txt = tone==='pos' ? 'text-green-800' : tone==='neg' ? 'text-red-800' : 'text-gray-800';
-        const commLbl = commSrc==='gusto' ? 'Less commissions paid (Gusto)' : commSrc==='mixed' ? 'Less commissions (Gusto where synced, else estimated)' : 'Less commissions (estimated — Pay-tab split on this revenue)';
+        const commLbl = 'Less advisor commissions on this revenue (Pay-tab split, paid or not)';   // PROFITACC-20261214
         const lines = ['Revenue received — '+fmt$(rev), commLbl+' — '+fmt$(comm),
           'Less expenses — '+(expHas ? fmt$(expV) : 'not entered'), '<b>Profit — '+sMoneyF(p)+'</b>'];
-        if(f && f.detail && Array.isArray(f.detail.advisors)) f.detail.advisors.forEach(a=>lines.push(esc(a.name)+' — '+fmt$(a.amount)+' paid'));
-        else (items||[]).slice().sort((a,b)=>b.gross-a.gross).forEach(i=>lines.push(esc(i.name)+' — '+fmt$(i.gross)+' in, ~'+fmt$(i.gross-i.v)+' to advisors'));
+        (items||[]).slice().sort((a,b)=>b.gross-a.gross).forEach(i=>lines.push(esc(i.name)+' — '+fmt$(i.gross)+' in, '+fmt$(i.gross-i.v)+' to advisors'+(i.gross-i.v>0 ? (i.paid?' (paid)':' (not yet paid)') : '')));   // PROFITACC-20261214
+        if(f && f.commissions!=null) lines.push('<i>Gusto paid advisors '+fmt$(f.commissions||0)+' this week by pay date — for reference, not used in Profit</i>');
         const tipHtml = window._scTipHtml('Profit', lines);
-        const tag = commSrc==='est' ? ' · est. comm.' : '';
+        const tag = '';   // PROFITACC-20261214 — every week uses the same accrued commission
         return '<td class="p-1.5 align-top"><div class="rounded-lg border px-2 py-1.5 text-center '+box+'" tabindex="0" data-sctip="'+tipHtml+'" style="cursor:help">'
           + '<div class="text-sm font-bold '+txt+'" title="'+sMoneyF(p)+'">'+sMoney(p)+'</div>'
           + '<div class="text-xs font-semibold '+txt+'">'+(margin===null ? '—' : (tone==='pos'?'▲ ':tone==='neg'?'▼ ':'')+margin+'% margin')+'</div>'
@@ -45996,7 +45996,7 @@ function viewEOS(sub='rocks'){
             return profitCell(w.revenue.v, c.v, c.src, e.v, e.has, i===0?'prior week':'', w.net.items, c.f);
           }).join('')
         + profitCell(Q.revenue, qComm, qCommSrc, qExp, qExpKeys.length>0,
-            'total · '+qExpKeys.length+' of '+Q.n+' wks in', [], null)
+            'total · '+qExpKeys.length+' of '+Q.n+' wks in', qWk.flatMap(w=>w.net.items), null)   // PROFITACC-20261214
         + '</tr>';
       // ── SG&A % — prior calendar month, from QuickBooks ──
       const sga = _al10SgaMap();
@@ -46052,7 +46052,7 @@ function viewEOS(sub='rocks'){
         + 'Listings: list price, dated by listing effective date (else the day it moved to Listing). '
         + 'Revenue: gross commission to ELC on Sold deals by close date + logged non-deal payments. '
         + 'Contracts: purchase/contract price, dated by effective date (else the day it went under contract).'
-        + (canEdit ? ' Expenses: Gusto W-2 payroll (incl. employer taxes) + non-advisor Gusto contractors + Ramp spend, by payment date, synced Mondays; a typed number overrides that week. Profit: revenue received less advisor commissions Gusto paid that week (weeks not yet synced use the Pay-tab split estimate, marked est.) less expenses; grey until expenses are in. '
+        + (canEdit ? ' Expenses: Gusto W-2 payroll (incl. employer taxes) + non-advisor Gusto contractors + Ramp spend, by payment date, synced Mondays; a typed number overrides that week. Profit: revenue received less the advisor commissions on that same revenue (Pay-tab split, booked the week the money came in whether the commission is marked paid or not) less expenses; grey until expenses are in. '
           + 'SG&amp;A: the prior calendar month\'s QuickBooks operating expenses (excluding advisor commissions) as a % of QuickBooks total income; company-wide, not office-filtered.' : '')
         + '</p>';
 
@@ -47739,7 +47739,7 @@ function _al10Week(ws, deals, misc){
     if(inW(_itrContractTs(d))){ const v=_itrVol(d); out.contracts.v+=v; out.contracts.items.push({name:_al10Name(d), v}); }
     if(inW(_itrClosedTs(d))){ const v=getEffectiveRevenue(d)||0; out.revenue.v+=v; out.revenue.items.push({name:_al10Name(d), v});
       const nv = Math.min(v, Math.max(0, getDealNetToCompany(d)||0));   // PROFITSGA-20261006
-      out.net.v += nv; out.net.items.push({name:_al10Name(d), v:nv, gross:v}); }
+      out.net.v += nv; out.net.items.push({name:_al10Name(d), v:nv, gross:v, paid:!!d.commissionPaid}); }   // PROFITACC-20261214
   });
   (misc||[]).forEach(r=>{
     if(!r || !inW(_itrParseDay(r.dateReceived))) return;
@@ -47748,7 +47748,7 @@ function _al10Week(ws, deals, misc){
     out.revenue.items.push({name:(r.category||'Other payment')+(r.advisorName?' · '+r.advisorName:''), v});
     const nv = Math.min(v, Math.max(0, miscNetToCompany(r)||0));   // PROFITSGA-20261006
     out.net.v += nv;
-    out.net.items.push({name:(r.category||'Other payment')+(r.advisorName?' · '+r.advisorName:''), v:nv, gross:v});
+    out.net.items.push({name:(r.category||'Other payment')+(r.advisorName?' · '+r.advisorName:''), v:nv, gross:v, paid:!!r.commissionPaid});   // PROFITACC-20261214
   });
   return out;
 }
