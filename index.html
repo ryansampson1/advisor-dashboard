@@ -10229,6 +10229,7 @@ const FB = {
     _elcNormTaskDue(data); _elcLlrFix(data);
     try{ if(data && String(data.assignedTo||'').startsWith('pending_')){ const _r=_pmResolveUid(data.assignedTo); if(_r!==data.assignedTo){ const _p=(allProfiles||{})[_r]||{}; data.assignedTo=_r; if(_p.name) data.assignedToName=_p.name; if(_p.email) data.assignedToEmail=String(_p.email).toLowerCase(); } } }catch(_){}   // ORPHANID-20261201
     const {collection, addDoc} = _fbFns;
+    try{ if(typeof _elcGoneReroute==='function' && _elcGoneReroute(data)==='drop'){ console.info('[GONEGUARD] no one on the card is still here — task not created:', data.title); return null; } }catch(e){ console.warn('[GONEGUARD] reroute',e); }   // GONEGUARD-20261214
     const ref = await addDoc(collection(_fbDb,'tasks'), data);
     // Record the task in the linked property's activity history (so every task tied to a
     // property shows under Activity & Notes — inbox, drawer, and automations alike).
@@ -11024,6 +11025,7 @@ function getDistinctAdvisors(){
     if(!a.uid || a.uid==='undefined') return false; // deal with no advisor attached — not a person
     a.name = String(a.name||a.email||a.uid);
     if(allProfiles[a.uid]?.removed) return false; // merged or deactivated
+    try{ if(typeof _elcIsGone==='function' && _elcIsGone(a.uid,a.email)) return false; }catch(_){}   // GONEGUARD-20261214 — left the company (sign-in blocked)
     const roles = allProfiles[a.uid]?.roles || [];
     if(!roles.length) return true; // no profile or no roles — keep (deal-based advisor)
     return roles.some(r => r === 'advisor' || r === 'admin');
@@ -30866,6 +30868,11 @@ window.handleDrop = (ev,newStage) => {
   const deal=allDeals.find(d=>d.id===id);
   if(!deal) return;
   if(!currentUser.isAdmin&&!isDealAdvisor(deal,currentUser.uid)){ showToast('You can only move your own deals','warning'); return; }
+  if((STAGE_ALIAS[deal.stage]||deal.stage)!==newStage && typeof _elcIsGone==='function' && _elcIsGone(deal.advisorUid,deal.advisorEmail)){   // GONEGUARD-20261214 — lead advisor has left: ask who takes the card first
+    const _gcol=ev.currentTarget, _gy=ev.clientY; const _gev={preventDefault(){}, currentTarget:_gcol, clientY:_gy, dataTransfer:{getData:()=>id}};
+    _gcol.classList.remove('drag-over');
+    window._elcGonePickPrimary(deal).then(ok=>{ if(ok) window.handleDrop(_gev,newStage); }); return;
+  }
   // Desired top→bottom ordering of this column once the drop lands
   const _desiredIds = _columnOrderAfterDrop(_colEl, _dropY, id);
   const _effStage = STAGE_ALIAS[deal.stage] || deal.stage;
@@ -45651,8 +45658,14 @@ function viewEOS(sub='rocks'){
     // to one office (Tampa / Orlando / Both). Remembered per device.
     // The Staff L-10 is a fixed four-person roster, so the filter is not
     // offered there and that tab always runs unscoped.
+    /* L10NFL-20261214 — Ryan: North Florida doesn't hold its own L-10 yet, so its people
+       (Ken Rembert, Tom Sullivan) sit in the TAMPA L-10 — scorecard, rocks, segue, headlines,
+       issues, deals. L-10 only: their profile office stays North Florida everywhere else
+       (website, pitch deck, reports, splits). Delete the entry when North Florida runs its own. */
+    const _L10_HOST_OFFICE = {'North Florida':'Tampa'};
+    const _l10Host = o => _L10_HOST_OFFICE[o] || o;
     const _l10Offices = [...new Set(Object.values(allProfiles)
-      .filter(p=>!p.removed).map(p=>(p.office||'').trim()).filter(Boolean))]
+      .filter(p=>!p.removed).map(p=>_l10Host((p.office||'').trim())).filter(Boolean))]
       .sort((a,b)=> a==='Tampa' ? -1 : b==='Tampa' ? 1 : a.localeCompare(b));
     if(typeof window._l10Office === 'undefined'){
       let _sv=''; try{ _sv = localStorage.getItem('elcL10Office')||''; }catch(e){}
@@ -45668,7 +45681,7 @@ function viewEOS(sub='rocks'){
     }
     const l10AdminOfficeSel = _l10Offices.includes(window._l10OfficeAdmin) ? window._l10OfficeAdmin : 'both';
     const l10Office = l10Mgr ? l10MgrOffice : ((l10Sub==='staff') ? 'both' : (l10Sub==='admin' ? l10AdminOfficeSel : l10OfficeSel));   // OML10: locked to the manager's office
-    const _officeOf = uid => ((allProfiles[uid]||{}).office||'').trim();
+    const _officeOf = uid => _l10Host(((allProfiles[uid]||{}).office||'').trim());   // L10NFL-20261214
     // People: strict match — an advisor with no office set only shows under Both.
     const _l10InOffice = uid => l10Office==='both' || _officeOf(uid)===l10Office;
     // Issues: lenient — never hide something someone submitted just because
@@ -45752,6 +45765,7 @@ function viewEOS(sub='rocks'){
     const newDealHeadlines = l10Deals
       .filter(d=>{ if(!headlineStages.test(d.stage||'')) return false;
         if(typeof _landedBackward==='function' && _landedBackward(d)) return false;
+        try{ if(typeof _elcIsGone==='function' && _elcIsGone(d.advisorUid,d.advisorEmail)) return false; }catch(_){}   // GONEGUARD-20261214
         const ts=_hlEventTs(d); return ts>=hlWinS&&ts<=hlWinE; })
       .sort((a,b)=>_hlEventTs(b)-_hlEventTs(a));
     const stageIcon = s => /listing/i.test(s)?'🏠':/proposal/i.test(s)?'📄':/closing/i.test(s)?'🤝':/closed.?won|^sold$/i.test(s)?'🏆':/closed.?lost|terminat/i.test(s)?'❌':/contract/i.test(s)?'📝':'📌';
@@ -49301,6 +49315,12 @@ window.handleDealSubmit = async ev => {
   if(!id){ // new deal
     if(stage==='Listing')         data.listingEnteredAt  = Date.now();
     if(stage==='Under Contract')  data.contractEnteredAt = Date.now();
+  }
+  if(id && typeof _elcGonePickPrimary==='function'){   // GONEGUARD-20261214 — stage change on a card whose lead advisor has left
+    const _gx=allDeals.find(d=>d.id===id);
+    if(_gx && _gx.stage!==stage && _elcIsGone(data.advisorUid||_gx.advisorUid, data.advisorEmail||_gx.advisorEmail)){
+      if(!(await _elcGonePickPrimary(_gx, data))){ showToast('Not moved — pick who takes this card first.','warning',6000); return; }
+    }
   }
   if(id){
     const existing=allDeals.find(d=>d.id===id);
@@ -66376,6 +66396,7 @@ function _mktLc(s){ return String(s||'').trim().toLowerCase(); }
 function _mktEsc(s){ return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 // Is this person (uid and/or e-mail) inactive for marketing? An invite copy defers to the signed-in profile for the same e-mail.
 function _elcMktInactive(uid, email){
+  try{ if(typeof _elcIsGone==='function' && _elcIsGone(uid,email)) return true; }catch(_){}   // GONEGUARD-20261214
   const P=(typeof allProfiles!=='undefined'&&allProfiles)||{};
   let u=String(uid||''); if(u.includes('@')){ if(!email) email=u; u=''; }
   try{ if(u && typeof _pmResolveUid==='function') u=_pmResolveUid(u,P); }catch(_){}
@@ -66396,6 +66417,121 @@ function _mktLead(deal){ const a=((typeof _mrAdvisorsOf==='function'?_mrAdvisors
   return _elcMktInactive(a.uid||(deal&&deal.advisorUid), a.email||(deal&&deal.advisorEmail)) ? {} : a; }
 function _mktSoloListings(uid){ try{ return (allDeals||[]).filter(d=>d && d.advisorUid===uid && !((d.coAdvisors||[]).length) && !((d.coAdvisorUids||[]).length) && (typeof _mrIsActiveListing!=='function' || _mrIsActiveListing(d))).length; }catch(_){ return 0; } }
 window._elcMktInactive=_elcMktInactive; window._mktAdvisorList=_mktAdvisorList;
+/* ── GONEGUARD-20261214 — people who have left are off Terra ─────────────────────────────────────────────
+   Ryan (2026-12-07 / 12-14): "When we get rid of users everything in Terra should go away" · "please remove him for everything".
+   "Left" = profile removed with 👥 Users → Remove (and no other live profile with that e-mail), or the e-mail is on the
+   sign-in block list (APP_CONFIG.blockedEmails + eos/blockedUsers). Someone who is only marketing-inactive has NOT left.
+   · getDistinctAdvisors() (every EOS roster / picker) and _elcMktInactive() (all marketing + owner-report advisor lines) drop them.
+   · L-10 Headlines → Pipeline Activity skips cards whose primary advisor has left.
+   · Store.createTask: a task for someone who has left goes to the next advisor on that card still here; no one → not created.
+   · Moving a card whose PRIMARY advisor has left (drag or the card's Save) first asks who takes it over; the pick becomes
+     primary, departed co-advisors come off, the card's open tasks follow, a history note is written. Cancel = no move.
+   Closed deals, paid commissions, past sales volume and history keep the original names (Ryan's earlier rule). */
+function _elcGoneLc(s){ return String(s||'').trim().toLowerCase(); }
+function _elcGoneInfo(){
+  const now=Date.now(); const c=window._elcGoneCache; if(c && now-c.at<1500) return c;
+  const P=(typeof allProfiles!=='undefined'&&allProfiles)||{};
+  let blocked=new Set();
+  try{ blocked=(typeof _obBlockedSet==='function')?_obBlockedSet():new Set(((typeof APP_CONFIG!=='undefined'&&APP_CONFIG.blockedEmails)||[]).map(_elcGoneLc)); }catch(_){}
+  const liveEmails=new Set(), goneUids=new Set();
+  Object.entries(P).forEach(([id,p])=>{ if(!p) return; const e=_elcGoneLc(p.email); if(!p.removed && e && !blocked.has(e)) liveEmails.add(e); });
+  Object.entries(P).forEach(([id,p])=>{ if(!p) return; const e=_elcGoneLc(p.email);
+    if(e && blocked.has(e)) { goneUids.add(id); return; }
+    if(p.removed && !String(id).startsWith('pending_') && !(e && liveEmails.has(e))) goneUids.add(id); });
+  return (window._elcGoneCache={at:now, blocked, liveEmails, goneUids});
+}
+function _elcIsGone(uid, email){
+  let u=String(uid||''), e=_elcGoneLc(email); if(u.includes('@')){ if(!e) e=_elcGoneLc(u); u=''; }
+  if(!u && !e) return false;
+  try{ if(typeof currentUser!=='undefined' && currentUser && ((u && u===currentUser.uid) || (e && e===_elcGoneLc(currentUser.email)))) return false; }catch(_){}
+  const g=_elcGoneInfo(); const P=(typeof allProfiles!=='undefined'&&allProfiles)||{};
+  if(!e && u && P[u]) e=_elcGoneLc(P[u].email);
+  if(e && g.blocked.has(e)) return true;
+  if(u && g.goneUids.has(u)) return !(e && g.liveEmails.has(e));
+  return false;
+}
+// Advisors on a card who are still here, primary first.
+function _elcGoneLiveAdvisors(deal, coList){
+  const out=[], seen=new Set(); const add=(uid,name,email)=>{ const k=uid||_elcGoneLc(email); if(!k||seen.has(k)) return; seen.add(k); if(_elcIsGone(uid,email)) return; out.push({uid, name:name||email||uid, email:_elcGoneLc(email)}); };
+  if(deal) add(deal.advisorUid, deal.advisorName, deal.advisorEmail);
+  (coList || (deal&&deal.coAdvisors) || []).forEach(c=>c&&add(c.uid,c.name,c.email));
+  return out;
+}
+// Store.createTask hook: returns 'drop' when nobody on the card is still here (or the task has no card).
+function _elcGoneReroute(data){
+  if(!data || (!data.assignedTo && !data.assignedToEmail)) return '';
+  if(!_elcIsGone(data.assignedTo, data.assignedToEmail)) return '';
+  const deal=data.dealId ? (allDeals||[]).find(d=>d.id===data.dealId) : null;
+  const to=deal ? _elcGoneLiveAdvisors(deal)[0] : null;
+  if(!to) return 'drop';
+  data.reassignedFrom=data.assignedTo||data.assignedToEmail||''; data.reassignedWhy='GONEGUARD-20261214 — assignee has left';
+  data.assignedTo=to.uid; data.assignedToName=to.name; data.assignedToEmail=to.email;
+  return 'moved';
+}
+// Ask who takes a card whose primary advisor has left. Resolves true once handed over, false on Cancel.
+async function _elcGonePickPrimary(deal, formData){
+  if(!deal) return true;
+  const pUid=(formData&&formData.advisorUid)||deal.advisorUid, pEm=(formData&&formData.advisorEmail)||deal.advisorEmail, pName=(formData&&formData.advisorName)||deal.advisorName||pEm||'The advisor';
+  if(!_elcIsGone(pUid,pEm)) return true;
+  const coSrc=(formData&&Array.isArray(formData.coAdvisors))?formData.coAdvisors:(deal.coAdvisors||[]);
+  const onCard=_elcGoneLiveAdvisors(null, coSrc);
+  const everyone=(typeof getDistinctAdvisors==='function'?getDistinctAdvisors():[]).filter(a=>a&&a.uid&&!_elcIsGone(a.uid,a.email)&&!onCard.some(o=>o.uid===a.uid)).sort((a,b)=>String(a.name).localeCompare(String(b.name)));
+  const me=(typeof currentUser!=='undefined'&&currentUser)||{};
+  const def=(onCard[0]&&onCard[0].uid) || (everyone.find(a=>a.uid===me.uid)||{}).uid || (everyone[0]||{}).uid || '';
+  const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const proj=deal.projectName||deal.propertyAddress||'this card';
+  const opt=a=>`<option value="${esc(a.uid)}"${a.uid===def?' selected':''}>${esc(a.name)}</option>`;
+  const pick=await new Promise(resolve=>{
+    const ov=document.createElement('div');
+    ov.className='fixed inset-0 z-[10050] flex items-center justify-center elc-gone-ov';
+    ov.style.cssText='background:rgba(0,0,0,.45);padding:16px';
+    ov.innerHTML=`<div role="dialog" aria-modal="true" aria-labelledby="elc-gone-h" style="background:var(--surface,#fff);color:var(--text-1,#111);border:1px solid var(--border,#e5e7eb);border-radius:14px;max-width:440px;width:100%;padding:20px;box-shadow:0 20px 50px rgba(0,0,0,.3)">
+      <h3 id="elc-gone-h" style="margin:0 0 6px;font-size:17px;font-weight:700">Who takes this card?</h3>
+      <p style="margin:0 0 14px;font-size:14px;line-height:1.45;color:var(--text-2,#374151)"><b>${esc(pName)}</b> has left Eshenbaugh and is still the lead advisor on <b>${esc(proj)}</b>. Pick who takes it over before it moves. They become the lead advisor and get the card's open tasks.</p>
+      <label for="elc-gone-sel" style="display:block;font-size:13px;font-weight:600;margin-bottom:4px">New lead advisor</label>
+      <select id="elc-gone-sel" style="width:100%;min-height:44px;font-size:16px;padding:8px 10px;border-radius:8px;border:1px solid var(--border,#d1d5db);background:var(--surface-2,#fff);color:var(--text-1,#111)">
+        ${onCard.length?`<optgroup label="Already on this card">${onCard.map(opt).join('')}</optgroup>`:''}
+        <optgroup label="Everyone else">${everyone.map(opt).join('')}</optgroup>
+      </select>
+      <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:18px">
+        <button type="button" data-k="no" style="min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--border,#d1d5db);background:transparent;color:var(--text-1,#111);font-weight:600">Cancel</button>
+        <button type="button" data-k="ok" style="min-height:44px;padding:0 16px;border-radius:8px;border:0;background:#0f766e;color:#fff;font-weight:700">Hand over &amp; move</button>
+      </div></div>`;
+    const done=v=>{ document.removeEventListener('keydown',onKey,true); ov.remove(); resolve(v); };
+    const onKey=e=>{ if(e.key==='Escape'){ e.stopPropagation(); done(null); } };
+    ov.addEventListener('click',e=>{ if(e.target===ov) done(null); const k=e.target&&e.target.getAttribute&&e.target.getAttribute('data-k'); if(k==='no') done(null); if(k==='ok'){ const v=ov.querySelector('#elc-gone-sel').value; done(v||null); } });
+    document.addEventListener('keydown',onKey,true);
+    document.body.appendChild(ov); setTimeout(()=>{ try{ ov.querySelector('#elc-gone-sel').focus(); }catch(_){} },30);
+  });
+  if(!pick) return false;
+  const who=onCard.find(a=>a.uid===pick) || everyone.find(a=>a.uid===pick); if(!who) return false;
+  const P=(typeof allProfiles!=='undefined'&&allProfiles)||{}; const email=_elcGoneLc(who.email||(P[who.uid]||{}).email);
+  const co=coSrc.filter(c=>c && c.uid!==who.uid && !_elcIsGone(c.uid,c.email));
+  const now=Date.now();
+  const upd={advisorUid:who.uid, advisorName:who.name, advisorEmail:email, coAdvisors:co, coAdvisorUids:co.map(c=>c.uid),
+    handedOverFrom:{uid:pUid||'', name:pName, toUid:who.uid, at:now, by:me.uid||''}, updatedAt:now};
+  try{
+    await Store.updateDeal(deal.id, upd); Object.assign(deal, upd);
+    if(formData) Object.assign(formData, {advisorUid:upd.advisorUid, advisorName:upd.advisorName, advisorEmail:upd.advisorEmail, coAdvisors:co, coAdvisorUids:upd.coAdvisorUids});
+    window._elcGoneCache=null;
+  }catch(e){ console.error('[GONEGUARD] hand-over failed',e); if(typeof showToast==='function') showToast('Could not hand the card over: '+e.message,'error'); return false; }
+  let moved=0;
+  try{ const {collection,query,where,getDocs,doc,updateDoc,addDoc}=_fbFns;
+    const s=await getDocs(query(collection(_fbDb,'tasks'), where('dealId','==',deal.id)));
+    for(const t of s.docs){ const x=t.data()||{}; if(x.status==='complete'||x.status==='completed'||x.status==='cancelled') continue;
+      if(!_elcIsGone(x.assignedTo,x.assignedToEmail)) continue;
+      await updateDoc(doc(_fbDb,'tasks',t.id),{assignedTo:who.uid, assignedToName:who.name, assignedToEmail:email, reassignedFrom:x.assignedTo||'', reassignedWhy:'GONEGUARD-20261214 — card handed over', updatedAt:now});
+      try{ const lt=(allTasks||[]).find(y=>y.id===t.id); if(lt) Object.assign(lt,{assignedTo:who.uid, assignedToName:who.name, assignedToEmail:email}); }catch(_){}
+      moved++; }
+    await addDoc(collection(_fbDb,'deals',deal.id,'activities'),{type:'note', createdAt:now, createdBy:me.uid||'', createdByName:me.name||me.email||'',
+      body:`👥 ${pName} has left — card handed to ${who.name} by ${me.name||me.email||'Terra'}${moved?` (${moved} open task${moved>1?'s':''} moved)`:''}.`, reportHidden:true});
+  }catch(e){ console.warn('[GONEGUARD] task hand-over / note',e); }
+  if(typeof showToast==='function') showToast(`${proj} handed to ${who.name}${moved?` · ${moved} open task${moved>1?'s':''} moved`:''}`,'success',5000);
+  return true;
+}
+window._elcIsGone=_elcIsGone; window._elcGoneInfo=_elcGoneInfo; window._elcGoneReroute=_elcGoneReroute; window._elcGonePickPrimary=_elcGonePickPrimary; window._elcGoneLiveAdvisors=_elcGoneLiveAdvisors;
+/* ── end GONEGUARD-20261214 ── */
+
 
 /* ---- 👥 Users: the Active checkbox ---- */
 function _mktStyles(){ try{ if(document.getElementById('mkt-styles')) return; const st=document.createElement('style'); st.id='mkt-styles';
