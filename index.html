@@ -64064,7 +64064,7 @@ function _llrState(){
   if(st.includeMap==null) st.includeMap=true;   // LLRMAP-20261117
   if(st.advisor==null) st.advisor='';   // '' all advisors | advisor uid — LLRADV-20261117
   if(st.office==null) st.office='';   // '' company-wide | 'Tampa' | 'Orlando' — LLR2-20261116
-  if(!st.land) st.land='all';        // 'all' | 'residential' | 'commercial'
+  if(!st.land) st.land='all';        // 'all' | 'residential' | 'commercial' | 'retail' | 'industrial' | 'agricultural'
   if(st.search==null) st.search='';
   if(st.issuesOnly==null) st.issuesOnly=false;
   return st;
@@ -64184,8 +64184,8 @@ function _llrAdvisorSelect(st){ const me=_llrMyUid(); const L=_llrAdvisorList();
   L.filter(b=>b.uid!==me).forEach(b=>o.push(`<option value="${_mrEsc(b.uid)}" ${st.advisor===b.uid?'selected':''}>${_mrEsc(b.name)}</option>`));
   if(st.advisor && st.advisor!==me && !L.some(b=>b.uid===st.advisor)) o.push(`<option value="${_mrEsc(st.advisor)}" selected>${_mrEsc(_llrAdvisorName(st.advisor)||'Advisor')}</option>`);
   return `<select class="mr-select" aria-label="Which advisor's listings" title="Run the report for one advisor's listings" onchange="const s=window._llrState();s.advisor=this.value;if(this.value)s.office='';viewLandListingReport()">${o.join('')}</select>`; }
-const LLR_LANDS=[['all','All land'],['residential','Residential land'],['commercial','Commercial land (incl. industrial)'],['industrial','Industrial land only'],['agricultural','Agricultural land']];   // LLRGROUP-20261119 — + Industrial, Agricultural
-const LLR_LAND_CATS={residential:['residential'], commercial:['commercial','industrial'], industrial:['industrial'], agricultural:['agricultural']};
+const LLR_LANDS=[['all','All land'],['residential','Residential land'],['commercial','Commercial land (incl. industrial)'],['retail','Retail land'],['industrial','Industrial land only'],['agricultural','Agricultural land']];   // LLRGROUP-20261119 — + Industrial, Agricultural
+const LLR_LAND_CATS={residential:['residential'], commercial:['commercial','industrial'], retail:['commercial'], industrial:['industrial'], agricultural:['agricultural']};   // LLRRETAIL-20261214 — Retail = the retail part of the Commercial section
 function _llrOfficeOf(uid, email){
   let o='';
   try{ const b=(typeof getAdvisorBio==='function')?getAdvisorBio(uid||email):null; o=(b&&b.office)||''; }catch(_){}
@@ -64195,11 +64195,43 @@ function _llrOfficeOf(uid, email){
 function _llrDealOffices(d){ const s=new Set(); if(d.advisorUid||d.advisorEmail) s.add(_llrOfficeOf(d.advisorUid,d.advisorEmail)); (d.coAdvisors||[]).forEach(c=>{ if(c&&(c.uid||c.email)) s.add(_llrOfficeOf(c.uid,c.email)); }); (d.coAdvisorUids||[]).forEach(u=>s.add(_llrOfficeOf(u,''))); return s; }
 // Land category the listing belongs to: the section it was moved to (when that is a land category) or its Land Type
 function _llrLandCat(d){ const o=String(d.llrSection||''); if(LLR_LAND_KEYS.includes(o)) return o; return _llrAutoCat(d).cat; }   // LLR3 — never blank
+/* ---------- retail run — LLRRETAIL-20261214 ----------
+   Ryan (2026-12-14): "add a retail land to the options at the top to generate just retail parcels."
+     • Land dropdown → Retail land. A retail parcel is a listing in the Commercial section (never Industrial, Residential or
+       Agricultural) that is not plainly an office / medical / hotel / storage site.
+     • Order of the test: the listing's own Retail box (llrRetail 'yes' | 'no') → a retail word on the card (retail, outparcel,
+       pad, shopping, restaurant, drive-thru, c-store, gas, car wash, grocery, corner …) = retail → an office / medical / hotel /
+       storage word, or office zoning (O, OP, OR …) = not retail → plain commercial with nothing else to go on = retail.
+       Words are read from Land Type, zoning, the card / project name, the report headline and the buyer's use.
+     • Each Commercial-section row has a Retail box (Auto / yes / no) under its Section box, showing what Auto decided and why.
+     • In a Retail run the Commercial section prints as "Retail Properties", the cover button reads RETAIL, and the cover band,
+       PDF title and file name say Retail Land. Under Contract, Quarter Sales and Past Closings are narrowed the same way.
+     • The 📨 monthly email and the 📰 Eshenbaugh Report are untouched (they always run all land). */
+const LLR_RETAIL_YES=/retail|out-?parcel|\bpads?\b|shopping|strip (center|mall)|restaurant|\bqsr\b|drive-?thr(u|ough)|c-?store|convenience|\bgas\b|\bfuel|car ?wash|grocery|\bcorner\b/i;
+const LLR_RETAIL_NO=/\boffices?\b|medical|\bclinic|hospital|\bhotel|hospitality|\bmotel|storage/i;
+function _llrRetailInfo(d, ignoreBox){
+  if(_llrLandCat(d)!=='commercial') return {retail:false, na:true, src:'not in the Commercial section'};
+  const o=ignoreBox?'':String(d.llrRetail||'');
+  if(o==='yes'||o==='no') return {retail:o==='yes', src:'set by hand'};
+  const t=[d.landType,d.zoning,d.projectName,d.name,d.dealName,d.llrTitle,d.buyerUse].map(x=>String(x||'')).join(' ');
+  const y=t.match(LLR_RETAIL_YES); if(y) return {retail:true, src:'“'+y[0].trim().toLowerCase()+'” on the card'};
+  const n=t.match(LLR_RETAIL_NO); if(n) return {retail:false, src:'“'+n[0].trim().toLowerCase()+'” on the card'};
+  const c=(String(d.zoning||'').toUpperCase().replace(/^ZONED\s+/,'').trim().match(/[A-Z][A-Z0-9-]*/)||[''])[0];
+  if(/^(O|OP|OR|OC|OI|PO|BPO)(-?\d+)?$/.test(c)) return {retail:false, src:'office zoning '+c};
+  return {retail:true, src:'commercial'};
+}
+function _llrIsRetail(d){ return _llrRetailInfo(d).retail; }
+function _llrRetailCell(d, dis){
+  const a=_llrRetailInfo(d,true); if(a.na) return '';
+  const v=String(d.llrRetail||''); const id=_mrEsc(d.id);
+  return `<select class="mr-select" data-llrretail="LLRRETAIL-20261214" style="margin-top:.3rem" ${dis} aria-label="Retail land? ${_mrEsc(_mrDealName(d))}" title="Decides whether this listing prints in a Retail land run" onchange="window._llrSet('${id}','llrRetail',this.value)"><option value="" ${v!=='yes'&&v!=='no'?'selected':''}>Retail: Auto — ${a.retail?'yes':'no'} (${_mrEsc(a.src)})</option><option value="yes" ${v==='yes'?'selected':''}>Retail — yes</option><option value="no" ${v==='no'?'selected':''}>Retail — no</option></select>`;
+}
 function _llrInScope(d){
   const st=_llrState();
   if(st.advisor && !_llrDealHasAdvisor(d,st.advisor)) return false;   // LLRADV-20261117
   if(st.office && !_llrDealOffices(d).has(st.office)) return false;
   if(st.land && st.land!=='all' && !(LLR_LAND_CATS[st.land]||[]).includes(_llrLandCat(d))) return false;
+  if(st.land==='retail' && !_llrIsRetail(d)) return false;   // LLRRETAIL-20261214
   return true;
 }
 function _llrScopeLabel(){ const st=_llrState(); const p=[]; if(st.advisor) p.push(_llrAdvisorName(st.advisor)||'Advisor'); if(st.office) p.push(st.office+' Office'); if(st.land&&st.land!=='all') p.push(_llrLandName(st.land)); return p.join(' · '); }
@@ -64304,7 +64336,7 @@ function _llrCollect(){
   rows.sort((a,b)=>(rank(a)-rank(b)) || (a.past&&b.past?_llrPastCmp(a,b):0) || (a.sold?(a.closeTs-b.closeTs):0) || _llrTitle(a.d).localeCompare(_llrTitle(b.d),undefined,{numeric:true}));
   return rows;
 }
-function _llrSectionTitle(key){ if(_llrIsPastSec(key)) return _llrPastTitle(key);   /* LLRPAST-20261201 */ if(key==='sold'){ const r=_llrQRange(_llrState().q); return _llrOrdinal(r.q)+' Quarter Sales'; } return (LLR_SECTIONS.find(x=>x[0]===key)||[key,key])[1]; }
+function _llrSectionTitle(key){ if(_llrIsPastSec(key)) return _llrPastTitle(key);   /* LLRPAST-20261201 */ if(key==='sold'){ const r=_llrQRange(_llrState().q); return _llrOrdinal(r.q)+' Quarter Sales'; } if(key==='commercial' && _llrState().land==='retail') return 'Retail Properties';   /* LLRRETAIL-20261214 */ return (LLR_SECTIONS.find(x=>x[0]===key)||[key,key])[1]; }
 
 /* ---------- view ---------- */
 function _llrInjectStyles(){
@@ -64359,7 +64391,7 @@ function _llrRowHtml(r, canEdit){
       <button type="button" class="mr-btn mr-btn-sm" style="min-height:32px;margin-top:.3rem" onclick="window._llrOpenDeal('${id}')">Open card ↗</button></td>
     <td style="min-width:120px;max-width:170px">${_mrEsc(_llrZoning(d)||'—')}<div class="llr-sub">${_mrEsc(d.landType||'Land Type blank')}</div>${r.sold?'':_llrPinCell(d,dis)}</td>
     <td style="min-width:170px"><div class="llr-price">${_mrEsc(price.text)}</div>${r.sold?'':`<input class="mr-input" style="margin-top:.3rem" ${dis} aria-label="Price on the report" placeholder="Override (e.g. \$1,950,000)" value="${_mrEsc(d.llrPriceText||'')}" onchange="window._llrSet('${id}','llrPriceText',this.value)">`}<div class="llr-sub">from ${_mrEsc(price.src)}</div></td>
-    <td style="min-width:150px"><select class="mr-select${r.guessed?' llr-guess':''}" ${dis||(r.uc||r.sold?'disabled':'')} aria-label="Report section" onchange="window._llrSet('${id}','llrSection',this.value)">${secOpts}</select></td>
+    <td style="min-width:150px"><select class="mr-select${r.guessed?' llr-guess':''}" ${dis||(r.uc||r.sold?'disabled':'')} aria-label="Report section" onchange="window._llrSet('${id}','llrSection',this.value)">${secOpts}</select>${_llrRetailCell(d,dis)}</td>
     <td style="min-width:190px"><input class="mr-input" ${dis} aria-label="Property website link" placeholder="${_mrEsc(auto||'Paste the property website URL')}" value="${_mrEsc(d.llrUrl||'')}" onchange="window._llrSet('${id}','llrUrl',this.value)">
       <div class="llr-sub">${link?`<a href="${_mrEsc(link)}" target="_blank" rel="noopener" style="color:var(--brand-teal);font-weight:600">${_mrEsc(_mrLinkHost(link)||'link')} ↗</a>`:'no link yet'}</div></td>
     <td style="min-width:120px">${issues}</td></tr>`;
@@ -64401,7 +64433,7 @@ function viewLandListingReport(){
       <label><input type="checkbox" class="mr-check" ${st.includeSold?'checked':''} onchange="window._llrState().includeSold=this.checked;window._llrRenderRows()"> ${_mrEsc(_llrSectionTitle('sold'))} (closed in the quarter)</label>
       <label><input type="checkbox" class="mr-check" ${st.includeDir?'checked':''} onchange="window._llrState().includeDir=this.checked"> Advisor directory page</label>
       <label><input type="checkbox" class="mr-check" ${st.includeMap!==false?'checked':''} onchange="window._llrState().includeMap=this.checked;window._llrRenderRows()"> Listings map page</label>
-    </div>${_llrPastOpts(st)}</div>
+    </div>${st.land==='retail'?`<div class="llr-opts" data-llrretail-note="1" style="border-top:1px solid var(--border);padding-top:.6rem;padding-bottom:.6rem"><span class="mr-muted" style="font-size:.8rem">🛍 <b>Retail land</b> = listings in the Commercial section, minus office / medical / hotel / storage sites. Each row’s <b>Retail</b> box (under Section) shows why it’s in. To add one that was left out, switch the land picker to Commercial land and set its Retail box to yes.</span></div>`:''}${_llrPastOpts(st)}</div>
     <div class="mr-row" style="margin-bottom:.6rem">
       <input class="mr-input" style="flex:1 1 240px;max-width:360px" placeholder="Search listings…" aria-label="Search listings" value="${_mrEsc(st.search)}" oninput="window._llrState().search=this.value;clearTimeout(window._llrSrchT);window._llrSrchT=setTimeout(window._llrRenderRows,200)">
       <label class="mr-muted" style="display:inline-flex;gap:.4rem;align-items:center;min-height:40px;cursor:pointer"><input type="checkbox" class="mr-check" ${st.issuesOnly?'checked':''} onchange="window._llrState().issuesOnly=this.checked;window._llrRenderRows()"> Only listings that need attention</label>
@@ -64705,7 +64737,7 @@ async function _llrBuild(progress, opts){
   // jump-to buttons (only the land types this run covers)
   const cats=(st.land&&st.land!=='all'&&LLR_LAND_CATS[st.land])||LLR_LAND_KEYS;   // LLRGROUP-20261119
   const CC={commercial:LLR_RED, industrial:[55,65,81], residential:LLR_TEAL_DK, agricultural:[88,124,52]};
-  const NM={commercial:'COMMERCIAL',industrial:'INDUSTRIAL',residential:'RESIDENTIAL',agricultural:'AGRICULTURAL'};
+  const NM={commercial:st.land==='retail'?'RETAIL':'COMMERCIAL',industrial:'INDUSTRIAL',residential:'RESIDENTIAL',agricultural:'AGRICULTURAL'};
   spaced('BROWSE BY LAND TYPE',414,9,'b',[110,110,110],1.6);
   const perRow=cats.length===1?1:2, gap=14, tw=(W-90-gap*(perRow-1))/perRow, th=cats.length>2?70:84;
   cats.forEach((k,i)=>{
@@ -65258,7 +65290,7 @@ window._llrpKeepOff=async function(id, cb){
        approved monthly email); unsubscribed / departed / invalid addresses skipped (worker).
      • ✉️ Group sends list on the tab: status, progress, Cancel for anything not finished.
    ======================================================= */
-const LLR_LAND_NAMES={all:'Land', residential:'Residential Land', commercial:'Commercial Land', industrial:'Industrial Land', agricultural:'Agricultural Land'};
+const LLR_LAND_NAMES={all:'Land', residential:'Residential Land', commercial:'Commercial Land', retail:'Retail Land', industrial:'Industrial Land', agricultural:'Agricultural Land'};
 function _llrLandName(k){ return LLR_LAND_NAMES[k||'all']||'Land'; }
 function _llrRunLabel(){ const st=_llrState(); const p=[];
   if(st.advisor) p.push(_llrAdvisorName(st.advisor)||'Advisor');
