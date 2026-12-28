@@ -2030,6 +2030,13 @@ html.dark .mw-pre{background:rgba(255,255,255,.04);color:var(--text-2,#d1d5db)}
           <span id="f-dnm-help" class="block text-xs text-gray-600">No social posts, e-blasts or website listings, and no marketing tasks for staff.</span></span>
         </label>
 
+        <!-- 🙈 DON'T DISCLOSE PRICE (HIDEPRICE-20261218) -->
+        <label for="f-hideprice" class="hp-box flex items-start gap-3 rounded-xl p-3 cursor-pointer" style="min-height:44px">
+          <input type="checkbox" id="f-hideprice" style="width:20px;height:20px;margin-top:.1rem;accent-color:#b45309;flex-shrink:0" aria-describedby="f-hideprice-help"/>
+          <span class="block leading-snug"><span class="hp-title block text-sm font-extrabold tracking-wider">🙈 DON’T DISCLOSE PRICE</span>
+          <span id="f-hideprice-help" class="block text-xs text-gray-600">Marketing, social media, websites and reports say “Contact Advisor for Pricing”; the price shows only on the card.</span></span>
+        </label>
+
         <!-- ① DEAL TYPE ──────────────────────────────────────────────── -->
         <div>
           <label class="block text-sm font-semibold text-gray-700 mb-1.5">Deal Type</label>
@@ -6754,7 +6761,7 @@ async function ensureProspectAutomations(){
 // Only fires when the answer newly flips to yes (not on every save).
 function _fireListingWebsiteTask(deal){
   const addr  = deal.propertyAddress||deal.projectName||'property';
-  const price = deal.listedPrice>0 ? '$'+Number(deal.listedPrice).toLocaleString() : 'TBD';
+  const price = _hpOn(deal) ? HP_STAFF : (deal.listedPrice>0 ? '$'+Number(deal.listedPrice).toLocaleString() : 'TBD');   // HIDEPRICE-20261218
   const acres = deal.acreage||deal.acres||'—';
   const county= deal.county||'';
   const dueDate = (n=>{const d=new Date();d.setDate(d.getDate()+n);return d.toISOString().slice(0,10);})(3);
@@ -6873,7 +6880,7 @@ function handleListingAutomation(deal){
     const mktHit    = Object.entries(allProfiles).find(([,p])=>(p.email||'').toLowerCase()==='nick@thedirtdog.com');
     const billHit   = Object.entries(allProfiles).find(([,p])=>(p.email||'').toLowerCase()==='bill@thedirtdog.com');
 
-    const price   = deal.listedPrice>0 ? '$'+Number(deal.listedPrice).toLocaleString() : 'Not set';
+    const price   = _hpOn(deal) ? HP_STAFF : (deal.listedPrice>0 ? '$'+Number(deal.listedPrice).toLocaleString() : 'Not set');   // HIDEPRICE-20261218
     const acres   = deal.acreage||deal.acres||'Not set';
     const county  = deal.county||'';
     const effDate = deal.listingEffectiveDate||'Not set';
@@ -10533,6 +10540,111 @@ window._dnmToggle = async function(dealId, el){
     showToast('Could not save Do Not Market: '+(e.message||e)+(/(permission|denied)/i.test(e.message||'')?' — only the listing advisor, a co-advisor or an admin can change it':''), 'error', 8000);
   }finally{ el.disabled=false; }
 };
+// ── 🙈 DON'T DISCLOSE PRICE (HIDEPRICE-20261218) ─────────────────────────────
+// Ryan 2026-12-18: "Don't disclose price" box on every deal card. Checked = the asking price shows ONLY on the card
+// inside Terra; everything that leaves Terra says "Contact Advisor for Pricing": e-blasts (new, resend, 25th auto-resend),
+// social posts (Page, personal LinkedIn, 9 AM auto-post), the Terra listing website, the thedirtdog.com feed, Land
+// Listings Report / Eshenbaugh Report, Buyer Match sends, neighbor postcards, OMs, CRM property e-mails, owner reports
+// (unless the advisor typed a report price) and staff website / marketing tasks. Sends that still carry the figure
+// (typed by hand, AI, website) are stopped with a message. deal.hidePrice + hidePriceAt / hidePriceBy / hidePriceByName.
+const HP_TEXT='Contact Advisor for Pricing';
+const HP_STAFF=HP_TEXT+' (🙈 DON’T DISCLOSE PRICE is checked on the card — do not publish the asking price anywhere)';
+function _hpOn(dOrId){ const d=(typeof dOrId==='string')?_dnmDeal(dOrId):dOrId; return !!(d&&d.hidePrice); }
+function _hpFigures(d){
+  if(!d) return [];
+  const out=[]; [d.listedPrice,d.listPrice,d.askingPrice].forEach(v=>{ const n=Number(v)||0; if(n>=1000 && !out.includes(n)) out.push(n); });
+  const ac=parseFloat(String(d.acreage!=null&&d.acreage!==''?d.acreage:(d.acres||'')).replace(/[^0-9.]/g,''));
+  if(ac>0) out.filter(n=>typeof n==='number').forEach(n=>{ const ppa=n/ac; if(ppa>=1000) out.push({ppa}); });
+  return out;
+}
+function _hpMoneyIn(text){   // every dollar figure in a piece of text: $1,950,000 · 1,950,000 · $1.95M · $1.95 million · $1,950K · $45,000/acre
+  const out=[]; const re=/(\$\s*)?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*(k|mm|m|mil|million|thousand)?(?![a-z0-9])/gi; const t=String(text||''); let m;
+  while((m=re.exec(t))){ let n=parseFloat(m[2].replace(/,/g,'')); const u=(m[3]||'').toLowerCase();
+    if(u==='k'||u==='thousand') n*=1e3; else if(u) n*=1e6;
+    if(!m[1] && !u && !/,/.test(m[2]) && n<100000) continue;   // a bare small number (acres, a year, a road number) is not a price
+    out.push({n, s:m[0].trim(), rounded:!!u}); }
+  return out;
+}
+function _hpLeak(d, text){   // '' = fine · otherwise the words in the text that give the hidden price away
+  if(!_hpOn(d)) return '';
+  const figs=_hpFigures(d); if(!figs.length) return '';
+  for(const x of _hpMoneyIn(text)) for(const f of figs){
+    const target=typeof f==='number'?f:f.ppa; const tol=x.rounded?0.03:(typeof f==='number'?0.005:0.015);
+    if(target && Math.abs(x.n-target)/target<=tol) return x.s;
+  }
+  return '';
+}
+function _hpAiPrice(deal){ return _hpOn(deal) ? 'NOT DISCLOSED — write “'+HP_TEXT+'”; never state, estimate or hint at a price or price per acre' : (_mrFmtMoney(_mrDealPrice(deal))||'call for details'); }
+(function(){ try{ if(document.getElementById('hp-css')) return; const st=document.createElement('style'); st.id='hp-css';
+  st.textContent='.hp-box{border:1.5px solid rgba(180,83,9,.32);background:rgba(180,83,9,.04)}.hp-box.hp-on{border-color:rgba(180,83,9,.7);background:rgba(180,83,9,.11)}.hp-title{color:#92400e}'
+    +'html.dark .hp-title{color:#fbbf24}html.dark .hp-box{border-color:rgba(251,191,36,.35);background:rgba(251,191,36,.05)}html.dark .hp-box.hp-on{border-color:rgba(251,191,36,.7);background:rgba(251,191,36,.12)}'
+    +'.hp-box:focus-within{outline:2px solid #b45309;outline-offset:2px}html.dark .hp-box:focus-within{outline-color:#fbbf24}';
+  document.head.appendChild(st); }catch(_){} })();
+// Side effects of a change (card checkbox or ✏️ Edit save): Terra listing website, Krissy's task, history note.
+window._hpAfterChange=async function(dealId, on, opts){
+  opts=opts||{}; const deal=_dnmDeal(dealId); if(!deal) return {failed:[]};
+  const nm=deal.projectName||deal.propertyAddress||'Property'; const failed=[]; let site=false, tasked=false;
+  // 1 · Terra listing website (listings/{id}) — remember what it printed so turning the box off puts it back
+  if(deal.listingSiteId && _fbDb && _fbFns){
+    try{ const {doc,getDoc,setDoc}=_fbFns; const ref=doc(_fbDb,'listings',deal.listingSiteId); const snap=await getDoc(ref);
+      if(snap.exists()){ const cur=snap.data()||{};
+        const p= on ? {price:0, priceText:HP_TEXT, priceHidden:true, priceBeforeHide:cur.priceHidden?(cur.priceBeforeHide||0):(Number(cur.price)||0), priceTextBeforeHide:cur.priceHidden?(cur.priceTextBeforeHide||''):(cur.priceText||''), updatedAt:Date.now()}
+                    : {price:Number(cur.priceBeforeHide||deal.listedPrice||deal.listPrice||deal.askingPrice||0)||0, priceText:(cur.priceText===HP_TEXT?(cur.priceTextBeforeHide||''):(cur.priceText||'')), priceHidden:false, updatedAt:Date.now()};
+        await setDoc(ref,p,{merge:true}); site=true; } }
+    catch(e){ console.warn('[HP] listing website', e); failed.push('Terra listing website'); }
+  }
+  // 2 · Krissy: change the price on thedirtdog.com / the portals (only for a listing that was actually out there and isn't DO NOT MARKET)
+  try{
+    const open=((typeof allTasks!=='undefined'&&allTasks)||[]).filter(t=>t&&t.dealId===dealId&&t.source==='hideprice'&&t.status!=='complete');
+    let cancelledOpposite=false;
+    for(const t of open){ try{ await Store.deleteTask(t.id); const i=allTasks.findIndex(x=>x.id===t.id); if(i>=0) allTasks.splice(i,1); if(!!t.hidePriceOn!==on) cancelledOpposite=true; }catch(e){ console.warn('[HP] old task', e); } }
+    const marketed=window._dnmWasMarketed ? window._dnmWasMarketed(deal) : true;
+    if(marketed && !deal.doNotMarket && !cancelledOpposite){
+      const who=(currentUser&&currentUser.name)||'An advisor'; const when=new Date().toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'});
+      const day=new Date(); day.setDate(day.getDate()+1); const due=day.getFullYear()+'-'+String(day.getMonth()+1).padStart(2,'0')+'-'+String(day.getDate()).padStart(2,'0');
+      const ask=_mrFmtMoney(Number(deal.listedPrice||deal.listPrice||deal.askingPrice||0));
+      const sp= on ? { title:'🙈 Change the price to “'+HP_TEXT+'” — '+nm,
+          description: who+' checked DON’T DISCLOSE PRICE on '+when+'.\n\nEverywhere this listing shows, replace the asking price with “'+HP_TEXT+'”: thedirtdog.com / Buildout, LoopNet, CoStar, Crexi, Land.com, LandAndFarm, MLS and any other portal, plus any flyer or OM PDF posted there.\n\nTerra already does this itself for e-blasts, social posts, its own listing website, the website feed, the Land Listings Report, Buyer Match and postcards.' }
+        : { title:'💲 Show the asking price again — '+nm,
+          description: who+' turned DON’T DISCLOSE PRICE off on '+when+'.\n\nThe asking price'+(ask?' ('+ask+')':'')+' can be shown again: put it back on thedirtdog.com / Buildout, LoopNet, CoStar, Crexi, Land.com, LandAndFarm, MLS and any other portal where it says “'+HP_TEXT+'”.' };
+      const a=_taResolveAssignee(_TA.KRISSY, deal);
+      const obj={ title:sp.title, description:sp.description, ...a, dealId, dealAddress:deal.propertyAddress||'', dealName:deal.projectName||'', dueDate:due, status:'pending',
+        source:'hideprice', hidePriceOn:on, dnmAllow:true, auto:true, createdBy:currentUser?.uid||'system', createdByName:'Don’t disclose price', createdAt:Date.now() };
+      const id=await Store.createTask(obj); if(id){ if(!allTasks.find(t=>t.id===id)) allTasks.push({...obj,id}); tasked=true; }
+    }
+  }catch(e){ console.warn('[HP] Krissy task', e); failed.push('Krissy’s website task'); }
+  // 3 · history (kept off the owner report)
+  try{ if(_fbDb && _fbFns){ const {collection,addDoc}=_fbFns; await addDoc(collection(_fbDb,'deals',dealId,'activities'), {
+    type:'note', body: on ? '🙈 DON’T DISCLOSE PRICE checked — marketing, websites and reports say “'+HP_TEXT+'”'+(site?'; Terra listing website updated':'')+(tasked?'; Krissy asked to change the portals':'')
+                          : '💲 DON’T DISCLOSE PRICE turned off — the asking price can show again'+(site?'; Terra listing website shows the price':'')+(tasked?'; Krissy asked to update the portals':''),
+    source:'hideprice', reportHidden:true, createdAt:Date.now(), createdBy:currentUser?.uid||'', createdByName:currentUser?.name||'' }); } }catch(e){ console.warn('[HP] activity', e); }
+  if(!opts.quiet) showToast(on ? '🙈 Price hidden for '+nm+' — everything outside Terra says “'+HP_TEXT+'”'+(tasked?' · Krissy notified':'') : '💲 '+nm+'’s price can show again'+(tasked?' · Krissy notified':''), 'success', 6000);
+  if(failed.length) showToast('Couldn’t update: '+failed.join('; ')+' — try again or ask an admin.', 'warning', 9000);
+  return {failed, site, tasked};
+};
+window._hpToggle=async function(dealId, el){
+  const deal=_dnmDeal(dealId); if(!deal||!el) return; const on=!!el.checked;
+  const marketed=(window._dnmWasMarketed?window._dnmWasMarketed(deal):true) && !deal.doNotMarket;
+  const msg= on
+    ? 'Everything that leaves Terra will say “'+HP_TEXT+'” instead of the price: e-blasts, social posts, listing websites, the Land Listings and Eshenbaugh Reports, Buyer Match, postcards, OMs and owner reports. The price stays on this card for the team.'+(deal.listingSiteId?' The Terra listing website is updated now.':'')+(marketed?' Krissy gets a task to change the price on thedirtdog.com and the listing portals.':'')
+    : 'The asking price can show again on new marketing.'+(deal.listingSiteId?' The Terra listing website will show the price again.':'')+(marketed?' Krissy gets a task to put the price back on the websites.':'');
+  const ok=await elcConfirm(msg,{title:on?'Don’t disclose the price?':'Show the price again?', okLabel:on?'Hide the price':'Show the price'});
+  if(!ok){ el.checked=!on; return; }
+  el.disabled=true;
+  try{
+    const patch={hidePrice:on, hidePriceAt:Date.now(), hidePriceBy:currentUser?.uid||'', hidePriceByName:currentUser?.name||''};
+    await Store.updateDeal(dealId, patch); Object.assign(deal, patch);
+    await window._hpAfterChange(dealId, on);
+    if(typeof renderBoard==='function') try{ renderBoard(); }catch(_){}
+    if(window._pdwDealId===dealId && typeof openPropertyDetail==='function') openPropertyDetail(dealId);
+  }catch(e){
+    console.error('[HP] toggle', e); el.checked=!on;
+    showToast('Could not save Don’t disclose price: '+(e.message||e)+(/(permission|denied)/i.test(e.message||'')?' — only the listing advisor, a co-advisor or an admin can change it':''), 'error', 8000);
+  }finally{ el.disabled=false; }
+};
+window.HP_TEXT=HP_TEXT; window._hpOn=_hpOn; window._hpLeak=_hpLeak; window._hpMoneyIn=_hpMoneyIn;
+// ── end HIDEPRICE-20261218 helper block ──
+
 const Store = DEMO_MODE ? Demo : FB;
 
 /* =======================================================
@@ -23296,7 +23408,7 @@ function _valOpenOM(d, om, meta, data){
   const structures = val(p.structures, cp.structures).replace(/\?\s*sq ft,?\s*/gi,'').replace(/\(\s*built/gi,'(built').replace(/\(\s*\)/g,'').trim();
   const sales = (Array.isArray(p.priorSales)&&p.priorSales.length?p.priorSales:(cp.salesHistory||[])).filter(s=>val(s.price)).slice(0,4);
   const askN = deal ? Number(deal.listedPrice||deal.listPrice||deal.askingPrice||0) : 0;
-  const priceTxt = askN>0 ? '$'+Math.round(askN).toLocaleString() : 'Contact advisor for pricing';
+  const priceTxt = (deal && _hpOn(deal)) ? HP_TEXT : (askN>0 ? '$'+Math.round(askN).toLocaleString() : 'Contact advisor for pricing');   // HIDEPRICE-20261218
   const ozTxt = conf.oz ? 'Yes — tract '+(conf.oz.tract||conf.oz.geoid10||'') : (aiOz.status==='Yes'?'Yes':(aiOz.status==='No'||conf.lat!=null)?'No':'Unconfirmed');
   const floodZones = Array.isArray(data.flood) ? [...new Set(data.flood.map(f=>f.FLD_ZONE+(f.ZONE_SUBTY&&/0\.2/.test(f.ZONE_SUBTY)?' (shaded)':'')))] :
                      Array.isArray(conf.fema) ? [...new Set(conf.fema.map(f=>f.FLD_ZONE))] : [];
@@ -27816,6 +27928,14 @@ window.openPropertyDetail = (dealId) => {
         <span id="pdw-dnm-help" style="display:block;font-size:.74rem;opacity:.8">${deal.doNotMarket ? 'On'+(deal.doNotMarketByName?' — set by '+deal.doNotMarketByName:'')+(deal.doNotMarketAt?' on '+new Date(deal.doNotMarketAt).toLocaleDateString('en-US',{month:'short',day:'numeric'}):'')+'. No social posts, e-blasts or website listings, and no marketing tasks.' : 'Check to keep this property off social media, e-blasts and websites. Marketing tasks for staff won’t be created.'}</span></span>
       </label>
     </div>` : ''}
+    <!-- 🙈 DON'T DISCLOSE PRICE (HIDEPRICE-20261218) -->
+    ${(_dnmShow(deal)||deal.hidePrice) ? `<div class="prop-section" id="pdw-hp-section">
+      <label for="pdw-hp" class="hp-box${deal.hidePrice?' hp-on':''}" style="display:flex;align-items:flex-start;gap:.65rem;min-height:44px;padding:.6rem .75rem;border-radius:.65rem;cursor:pointer">
+        <input type="checkbox" id="pdw-hp" ${deal.hidePrice?'checked':''} onchange="window._hpToggle('${dealId}',this)" style="width:20px;height:20px;margin-top:.1rem;accent-color:#b45309;flex-shrink:0" aria-describedby="pdw-hp-help">
+        <span style="display:block;line-height:1.35"><span class="hp-title" style="display:block;font-weight:800;letter-spacing:.06em;font-size:.82rem">🙈 DON’T DISCLOSE PRICE</span>
+        <span id="pdw-hp-help" style="display:block;font-size:.74rem;opacity:.85">${deal.hidePrice ? 'On'+(deal.hidePriceByName?' — set by '+_mrEsc(deal.hidePriceByName):'')+(deal.hidePriceAt?' on '+new Date(deal.hidePriceAt).toLocaleDateString('en-US',{month:'short',day:'numeric'}):'')+'. The price shows only here in Terra — marketing, social media, websites and reports say “Contact Advisor for Pricing”.' : 'Check to keep the asking price off all marketing, social media, websites and reports — they’ll say “Contact Advisor for Pricing”. The price stays on this card.'}</span></span>
+      </label>
+    </div>` : ''}
     <!-- Stage -->
     <div class="prop-section">
       <div class="prop-section-title">Stage</div>
@@ -28963,7 +29083,7 @@ window._lsOpenBuilder = async (dealId) => {
     } catch(e){ console.warn('[lsOpenBuilder] load', e); }
   }
 
-  const price = saved ? saved.price : (deal.listedPrice||deal.listPrice||deal.askingPrice||deal.purchasePrice||'');
+  const price = _hpOn(deal) ? '' : (saved ? saved.price : (deal.listedPrice||deal.listPrice||deal.askingPrice||deal.purchasePrice||''));   // HIDEPRICE-20261218
   const st = window._lsState = {
     dealId,
     siteId: deal.listingSiteId || null,
@@ -28990,7 +29110,7 @@ window._lsOpenBuilder = async (dealId) => {
   const f = {
     headline:    saved ? (saved.headline||'')    : (deal.projectName||''),
     address:     saved ? (saved.address||'')     : (deal.propertyAddress||deal.address||''),
-    priceText:   saved ? (saved.priceText||'')   : '',
+    priceText:   _hpOn(deal) ? HP_TEXT : (saved ? (saved.priceText||'')   : ''),   // HIDEPRICE-20261218
     acreage:     saved ? (saved.acreage||'')     : (deal.acreage||deal.acres||''),
     zoning:      saved ? (saved.zoning||'')      : (deal.zoning||''),
     county:      saved ? (saved.county||'')      : (deal.county||''),
@@ -29251,8 +29371,9 @@ window._lsPublish = async () => {
       published: true,
       status, statusMode,
       headline, address,
-      price: parseFloat(String(v('ls-f-price')).replace(/[^0-9.]/g,'')) || 0,
-      priceText: v('ls-f-pricetext'),
+      price: _hpOn(deal) ? 0 : (parseFloat(String(v('ls-f-price')).replace(/[^0-9.]/g,'')) || 0),   // HIDEPRICE-20261218
+      priceText: _hpOn(deal) ? HP_TEXT : v('ls-f-pricetext'),
+      priceHidden: _hpOn(deal),
       acreage: v('ls-f-acreage'),
       zoning: v('ls-f-zoning'),
       county: v('ls-f-county'),
@@ -36353,7 +36474,7 @@ window._crmDraftPropertyEmail = dealId => {
   const proj    = deal.projectName || addr;
   const county  = deal.county ? `${deal.county} County` : '';
   const price   = deal.listedPrice||deal.purchasePrice||deal.proposedPrice||0;
-  const priceStr= price ? `$${Number(price).toLocaleString()}` : 'Price Upon Request';
+  const priceStr= _hpOn(deal) ? HP_TEXT : (price ? `$${Number(price).toLocaleString()}` : 'Price Upon Request');   // HIDEPRICE-20261218
   const acres   = deal.acres||deal.acreage||'';
   const acreStr = acres ? `±${acres} acres` : '';
   const landType= deal.landType || '';
@@ -50082,6 +50203,7 @@ window.openDealModal = (id, defaultStage) => {
     const fluEl=document.getElementById('f-flu'); if(fluEl) fluEl.value=deal.futureLandUse||'';
     const reprEl2=document.getElementById('f-representation'); if(reprEl2) reprEl2.value=deal.representation||'seller';
     { const _dnmEl=document.getElementById('f-dnm'); if(_dnmEl) _dnmEl.checked=!!deal.doNotMarket; }   // DNM-20261016
+    { const _hpEl=document.getElementById('f-hideprice'); if(_hpEl) _hpEl.checked=!!deal.hidePrice; }   // HIDEPRICE-20261218
     document.getElementById('f-contact-person').value=deal.contactPerson||deal.contract||'';
     document.getElementById('f-contact-phone').value=deal.contactPhone||'';
     document.getElementById('f-contact-email').value=deal.contactEmail||'';
@@ -50792,6 +50914,7 @@ window.handleDealSubmit = async ev => {
     futureLandUse:(document.getElementById('f-flu')?.value||'').trim(),
     representation:(document.getElementById('f-representation')?.value||'seller'),
     doNotMarket:!!document.getElementById('f-dnm')?.checked,   // DNM-20261016
+    hidePrice:!!document.getElementById('f-hideprice')?.checked,   // HIDEPRICE-20261218
     contactPerson:(sf.sellers&&sf.sellers.length ? sf.sellers[0] : '') || (document.getElementById('f-contact-person')?.value||'').trim(),
     contactPhone:(document.getElementById('f-contact-phone')?.value||'').trim(),
     contactEmail:(document.getElementById('f-contact-email')?.value||'').trim(),
@@ -50871,10 +50994,13 @@ window.handleDealSubmit = async ev => {
       // ─────────────────────────────────────────────────────────────
     }
     const _dnmWas=!!existing.doNotMarket;   // DNM-20261016
+    const _hpWas=!!existing.hidePrice;   // HIDEPRICE-20261218
+    if(!!data.hidePrice!==_hpWas){ data.hidePriceAt=Date.now(); data.hidePriceBy=currentUser?.uid||''; data.hidePriceByName=currentUser?.name||''; }
     if(!!data.doNotMarket!==_dnmWas){ data.doNotMarketAt=Date.now(); data.doNotMarketBy=currentUser?.uid||''; data.doNotMarketByName=currentUser?.name||''; }
     await Store.updateDeal(id,data);
     Object.assign(existing,data);
     if(data.doNotMarket && !_dnmWas && window._dnmCleanup) window._dnmCleanup(id, {toast:true}).then(()=>window._dnmNotifyStaff&&window._dnmNotifyStaff(id));   // DNMNOTIFY-20261016   // remove open marketing tasks + take the listing site offline
+    if(!!data.hidePrice!==_hpWas && window._hpAfterChange) window._hpAfterChange(id, !!data.hidePrice);   // HIDEPRICE-20261218 — listing website, Krissy, history
     if(_parcelDupMatch) _notifyParcelOwner(_parcelDupMatch, existing);   // warn + notify original advisor
     // ── Apply a drop position captured from a drag-to-stage move ──
     if(oldStage!==stage && window._pendingDropOrder){
@@ -50951,6 +51077,7 @@ window.handleDealSubmit = async ev => {
     data.stageEnteredAt=Date.now();
     data.stageHistory=[{stage,enteredAt:Date.now()}];
     if(data.doNotMarket){ data.doNotMarketAt=Date.now(); data.doNotMarketBy=currentUser?.uid||''; data.doNotMarketByName=currentUser?.name||''; }   // DNM-20261016
+    if(data.hidePrice){ data.hidePriceAt=Date.now(); data.hidePriceBy=currentUser?.uid||''; data.hidePriceByName=currentUser?.name||''; }   // HIDEPRICE-20261218
     const newId=await Store.createDeal(data);
     const newDeal={...data,id:newId};
     if(!allDeals.find(d=>d.id===newId)) allDeals.push(newDeal);
@@ -58136,7 +58263,7 @@ function _mrDealName(d){ return d.projectName||d.propertyAddress||d.address||'Pr
 function _mrListingStart(d){ if(d.listingEffectiveDate) return new Date(d.listingEffectiveDate+'T12:00:00').getTime(); if(d.listingEnteredAt) return d.listingEnteredAt; return d.createdAt||0; }
 function _mrDealPrice(d){ return Number(d.listedPrice||d.listPrice||d.askingPrice||d.purchasePrice||0); }
 /* REPORTPRICE-20261109 — the price the OWNER sees: deals/{id}.reportPriceText (e.g. "Unpriced", "Call for details", "$1,950,000") beats Terra's internal Listed Price; blank = Listed Price */
-function _mrReportPrice(d){ const t=String((d&&d.reportPriceText)||'').trim(); if(t) return t; return _mrFmtMoney(_mrDealPrice(d))||'Call for details'; }
+function _mrReportPrice(d){ const t=String((d&&d.reportPriceText)||'').trim(); if(t) return t; if(d && d.hidePrice) return HP_TEXT;   /* HIDEPRICE-20261218 */ return _mrFmtMoney(_mrDealPrice(d))||'Call for details'; }
 function _mrReportPriceOverridden(d){ const t=String((d&&d.reportPriceText)||'').trim(); return !!t && t!==_mrFmtMoney(_mrDealPrice(d)); }
 window._mrReportPrice=_mrReportPrice;
 /* LISTAMEND-20261021: listing extensions / amendments on the owner report (amendments live on the deal card) */
@@ -62790,12 +62917,12 @@ window._mbRun=async function(opts){
         // removed, don't recreate it (that is what made a task Nick cleared pop back up).
         if(!_mbTasksFor(d.id, ym).length){ if(_mbLog(d, ym)&&_mbLog(d, ym).taskCreatedAt) continue; await _mbCreateTasks(d, ym); result.created++; continue; }
         if(open.length && day>=(cfg.autoDay||25) && cfg.autoResend!==false && !(s.log&&s.log.autoAttemptedAt)){
-          const prior=await _mbPrior(d); const last=prior.find(c=>c.id);
+          const prior=await _mbPrior(d); const _lockAt=Math.max(+d.eblastPhotoLockAt||0, d.hidePrice?(+d.hidePriceAt||0):0);   /* HIDEPRICE-20261218 — never auto-resend an e-blast sent before the price was hidden */ const last=prior.find(c=>c.id&&(!_lockAt||(Date.parse(c.sendTime||'')||0)>=_lockAt));   // EBLASTPHOTO-20261217
           const log={...(d.mcBlastLog||{})}; log[ym]={...(log[ym]||{}), autoAttemptedAt:Date.now()};
-          if(!last){ log[ym].autoSkipped='no prior e-blast'; await Store.updateDeal(d.id,{mcBlastLog:log}); d.mcBlastLog=log; result.autoSkipped.push(_mrDealName(d)); continue; }
+          if(!last){ log[ym].autoSkipped=(_lockAt&&prior.some(c=>c.id))?'prior e-blast has the old photo — build a new one':'no prior e-blast'; await Store.updateDeal(d.id,{mcBlastLog:log}); d.mcBlastLog=log; result.autoSkipped.push(_mrDealName(d)); continue; }
           await Store.updateDeal(d.id,{mcBlastLog:log}); d.mcBlastLog=log;   // mark first so two runners never double-send
           const subject=/^still available/i.test(last.subject||'')?last.subject:('Still Available: '+(last.subject||_mrDealName(d)));
-          const r=await _spWorkerPost('/mailchimp/replicate',{campaignId:last.id, subject, mode:'send'});
+          const r=await _spWorkerPost('/mailchimp/replicate',{campaignId:last.id, subject, mode:'send', refuseDrawnAerial:true, dealId:d.id});   // EBLASTPHOTO-20261217
           await _mbRecordSent(d, ym, r.campaign, 'auto', {replicatedFrom:last.id}); result.auto++;
         }
       }catch(e){ console.error('[mb]',d.id,e); result.errors.push(_mrDealName(d)+': '+e.message); }
@@ -62853,7 +62980,54 @@ function _mbLinkOptions(deal){
   (typeof _mrDealLinks==='function'?_mrDealLinks(deal):[]).forEach(l=>add(l.url,l.label||'Website'));
   return out;
 }
+/* ═══ EBLASTPHOTO-20261217 — e-blasts are built from the website (Ryan, 2026-12-17, after the CPEV Retail e-blast went out with a
+   Terra-drawn aerial of the SR 52 right-of-way, "zoned Retail, Retail", a "Retail" highlight and lowercase "retail"):
+   · Pictures: the listing's UPLOADED photos first, then the property's photos on thedirtdog.com (Available Land). A Terra-drawn aerial
+     is never picked by Terra and can't be the top picture; 🛰 Make aerial stays as a manual button.
+   · Text + facts: name, address, price, acreage, zoning, description, location and highlights come from the thedirtdog.com listing;
+     the card is only the fallback. Card vs website differences (price, acreage) are shown in the composer.
+   · deal.eblastPhotoLock = [urls] → only those photos (CPEV Retail: its card photo). deal.sitePropertyId remembers the website match.
+   · The 25th auto-resend never resends an e-blast sent before the lock or one whose picture is a Terra-drawn aerial. ═══ */
+function _mbPhotoLock(deal){ return (Array.isArray(deal&&deal.eblastPhotoLock)?deal.eblastPhotoLock:[]).map(u=>String(u||'').trim()).filter(u=>/^https?:\/\//i.test(u)); }
+function _mbIsDrawn(p){ const s=typeof p==='string'?p:((p&&p.url)||'')+' '+((p&&p.label)||''); return /eblast_aerial_|drawn by Terra|parcel lines \(Terra\)/i.test(s); }
+function _mbTitle(s){ s=String(s||'').trim(); return (s && s===s.toLowerCase()) ? s.replace(/\b([a-z])/g,c=>c.toUpperCase()) : s; }
+function _mbSitePrice(p){ p=String(p||'').trim(); if(!p) return ''; if(/\$\s*[0-9]/.test(p)) return p; if(/^market$/i.test(p)) return 'Call for Pricing'; return _mbTitle(p.toLowerCase()); }
+function _mbSiteAcres(sz){ const n=parseFloat(String(sz||'').replace(/[^0-9.]/g,'')); return n?n.toLocaleString('en-US',{maximumFractionDigits:2})+'±':''; }
+window._mbApplySite=async function(st){
+  const note=t=>{ const el=document.getElementById('mb-site-note'); if(el&&window._mbState===st) el.innerHTML=t; };
+  note('🌐 Pulling this listing from thedirtdog.com…');
+  let j=null; try{ const d=st.deal; j=await _spWorkerPost('/site/listing',{deal:{hidePrice:!!d.hidePrice, projectName:_mrDealName(d), propertyAddress:d.propertyAddress||d.address||'', acreage:d.acreage||'', sitePropertyId:d.sitePropertyId||''}}); }catch(e){ console.warn('[mb] site',e); }
+  if(window._mbState!==st) return;
+  if(!j||!j.match){ st.site=null; note('<span class="mb-warn">⚠️ Not found on thedirtdog.com — the text below is from the deal card. Check every field and picture before sending.</span>'); window._mbPreview(); return; }
+  st.site=j; const d=st.deal;
+  if(String(d.sitePropertyId||'')!==String(j.match.id)){ try{ await Store.updateDeal(d.id,{sitePropertyId:String(j.match.id)}); d.sitePropertyId=String(j.match.id); }catch(_){} }
+  // pictures: uploaded first, then the website's (never when the listing is locked to its own photos)
+  if(!_mbPhotoLock(d).length){
+    const have=new Set(st.photos.map(p=>p.url)); const web=(j.photos||[]).filter(p=>p&&p.url&&!have.has(p.url)).map(p=>({url:p.url,label:p.label||'thedirtdog.com photo',aerial:false,web:true}));
+    const up=st.photos.filter(p=>!_mbIsDrawn(p)), drawn=st.photos.filter(p=>_mbIsDrawn(p)); st.photos=[...up,...web,...drawn];
+    st.picked=st.picked.filter(u=>!_mbIsDrawn(u)); if(!st.picked.length) st.picked=web.slice(0,3).map(p=>p.url); st.hero=st.picked[0]||'';
+    window._mbRenderPhotos();
+  }
+  // text + facts from the website — only fields nobody has typed in yet
+  const det=j.details||{}; const zon=String(det['Zoning']||'').trim(); const ac=_mbSiteAcres(j.size); const price=_hpOn(d)?HP_TEXT:_mbSitePrice(j.price);   /* HIDEPRICE-20261218 */
+  const county=d.county||((st.listing||{}).county)||''; const hl=(j.highlights||[]).slice(0,8);
+  const bullets=hl.length?hl:(zon.length>40?[zon]:[]);
+  const body=[j.description, j.location].map(x=>String(x||'').trim()).filter(Boolean).join('\n\n');
+  const vals={'mb-headline':j.match.name, 'mb-preview':j.match.address, 'mb-price':price, 'mb-acres':ac, 'mb-zoning':(zon&&zon.length<=40)?zon:'', 'mb-link':j.match.link,
+    'mb-subject':(ac?ac+' Acres':j.match.name)+(county?' in '+county+' County':'')+(/\$/.test(price)?' — '+price:''), 'mb-body':body||'', 'mb-bullets':bullets.join('\n')};
+  Object.entries(vals).forEach(([id,val])=>{ const el=document.getElementById(id); if(!el||!val) return; if(el.value===(st.defaults||{})[id]){ el.value=val; st.defaults[id]=val; } });
+  if(zon.length>40 && !hl.length){ const el=document.getElementById('mb-zoning'); if(el && el.value===(st.defaults||{})['mb-zoning']){ el.value=''; st.defaults['mb-zoning']=''; } }
+  // differences worth a look
+  const diffs=[]; const cp=_mrDealPrice(d); const wp=parseFloat(String(j.price||'').replace(/[^0-9.]/g,''));
+  if(_hpOn(d)){ if(wp) diffs.push('price: 🙈 Don’t disclose price is checked but the website shows '+j.price+' — Krissy needs to change it (this e-blast says “'+HP_TEXT+'”)'); }   // HIDEPRICE-20261218
+  else if(cp && !wp) diffs.push('price: card '+_mrFmtMoney(cp)+' · website “'+(j.price||'none')+'”'); else if(cp && wp && Math.abs(cp-wp)>1) diffs.push('price: card '+_mrFmtMoney(cp)+' · website '+j.price);
+  const ca=Number(d.acreage||0), wa=parseFloat(String(j.size||'').replace(/[^0-9.]/g,'')); if(ca && wa && Math.abs(ca-wa)>0.05) diffs.push('acres: card '+ca+' · website '+wa);
+  note(`🌐 From thedirtdog.com: <a href="${_mrEsc(j.match.link)}" target="_blank" rel="noopener" style="color:#0A66C2">${_mrEsc(j.match.name)} ↗</a>${diffs.length?` <span class="mb-warn">· the e-blast uses the website — ${_mrEsc(diffs.join(' · '))} (fix the card)</span>`:''}${(!hl.length)?' <span class="mr-note">· no highlights on the website — add them there or below</span>':''}`);
+  window._mbPreview();
+};
+/* ═══ end EBLASTPHOTO-20261217 block ═══ */
 function _mbPhotoCandidates(deal, L){
+  const lock=_mbPhotoLock(deal); if(lock.length) return lock.map((url,i)=>({url,label:i?'Photo '+(i+1)+' (locked for this listing)':'Card photo (locked for this listing)',aerial:false}));   // EBLASTPHOTO-20261217
   const out=[]; const seen=new Set(); const add=(url,label,aerial)=>{ if(!url||seen.has(url)) return; seen.add(url); out.push({url,label:label||'Photo',aerial:!!aerial}); };
   (deal.dealAttachments||[]).forEach(a=>{ if(a&&a.url&&_mbIsImg(a.name,a.url)&&MB_AERIAL_RX.test(a.name||'')) add(a.url,a.name,true); });
   if(L){
@@ -62923,20 +63097,20 @@ function _mbFactsFromForm(deal){
   const v=id=>(document.getElementById(id)?.value||'').trim(); const out=[];
   const ac=_mbFmtAcres(v('mb-acres')); if(ac) out.push({label:'Acres',value:ac});
   const z=v('mb-zoning'); if(z) out.push({label:'Zoning',value:z});
-  const f=_mbFactsOf(deal, window._mbState&&window._mbState.listing); if(f.county) out.push({label:'County',value:f.county}); if(f.flu) out.push({label:'Future land use',value:f.flu});
+  const f=_mbFactsOf(deal, window._mbState&&window._mbState.listing); if(f.county) out.push({label:'County',value:_mbTitle(f.county)}); const _sd=((window._mbState||{}).site||{}).details||{}; const _lt=_sd['Land Type']||_sd['Type of Land']||''; if(_lt && !out.some(o=>String(o.value).toLowerCase()===String(_lt).toLowerCase())) out.push({label:'Land type',value:_mbTitle(_lt)}); if(f.flu) out.push({label:'Future land use',value:_mbTitle(f.flu)});   // EBLASTPHOTO-20261217
   return out.slice(0,4);
 }
 function _mbDefaultCopy(deal, L){
-  const price=_mrDealPrice(deal); const f=_mbFactsOf(deal,L); const ac=_mbFmtAcres(f.acreage); const bits=[];
-  if(ac) bits.push(ac+' acres'); if(f.county) bits.push(f.county+' County'); if(f.zoning) bits.push('zoned '+f.zoning); if(deal.landType) bits.push(deal.landType);
+  const price=_hpOn(deal)?0:_mrDealPrice(deal);   /* HIDEPRICE-20261218 */ const f=_mbFactsOf(deal,L); const ac=_mbFmtAcres(f.acreage); const bits=[];
+  if(ac) bits.push(ac+' acres'); if(f.county) bits.push(f.county+' County'); if(f.zoning) bits.push('zoned '+f.zoning); if(deal.landType && String(deal.landType).trim().toLowerCase()!==String(f.zoning||'').trim().toLowerCase()) bits.push(deal.landType+' land');   // EBLASTPHOTO-20261217
   const hl=_mbHighlightsOf(deal,L);
   return { subject:(ac?ac+' Acres':_mrDealName(deal))+(f.county?' in '+f.county+' County':'')+(price?' — '+_mrFmtMoney(price):''),
-    previewText:_mrDealAddr(deal), headline:_mrDealName(deal), body:'Still available: '+_mrDealName(deal)+(bits.length?' — '+bits.join(', '):'')+'. See the property website for photos, maps and documents, or contact us for the offering memorandum, survey and due-diligence materials.', bullets:hl.length?hl:(deal.landType?[deal.landType]:[]) };   // acreage / county / zoning already show in the facts strip
+    previewText:_mrDealAddr(deal), headline:_mrDealName(deal), body:'Still available: '+_mrDealName(deal)+(bits.length?' — '+bits.join(', '):'')+'. See the property website for photos, maps and documents, or contact us for the offering memorandum, survey and due-diligence materials.', bullets:hl };   // EBLASTPHOTO-20261217 — no filler highlight   // acreage / county / zoning already show in the facts strip
 }
 async function _mbAiCopy(deal, L){
   const adv=_mbAdvisorFor(deal); const f=_mbFactsOf(deal,L); const hl=_mbHighlightsOf(deal,L);
   const sys='You write e-mail marketing for Eshenbaugh Land Company, a Florida land brokerage. Return ONLY a JSON object with keys: subject (≤ 70 chars, concrete, no clickbait; include the acreage when given), previewText (≤ 90 chars), headline (≤ 60 chars), body (2 short paragraphs, 50-90 words total, plain text, only facts given, no invented numbers; end by inviting the reader to visit the property website), bullets (3-6 property highlights — concrete selling points such as frontage, access, utilities, entitlements, location; use the given highlights first; do not repeat the acreage or zoning, which are shown separately). No markdown.';
-  const user='Property: '+_mrDealName(deal)+'\nAddress: '+_mrDealAddr(deal)+'\nAcreage: '+(f.acreage||'n/a')+'\nCounty: '+(f.county||'n/a')+'\nZoning: '+(f.zoning||'n/a')+'\nFuture land use: '+(f.flu||'n/a')+'\nLand type: '+(deal.landType||'n/a')+'\nAsking price: '+(_mrFmtMoney(_mrDealPrice(deal))||'call for details')+'\nProperty highlights: '+(hl.join('; ')||'n/a')+'\nDescription / notes: '+String((L&&L.description)||deal.highlights||deal.description||deal.notes||'').replace(/\s+/g,' ').slice(0,900)+'\nAdvisor: '+adv.name;
+  const user='Property: '+_mrDealName(deal)+'\nAddress: '+_mrDealAddr(deal)+'\nAcreage: '+(f.acreage||'n/a')+'\nCounty: '+(f.county||'n/a')+'\nZoning: '+(f.zoning||'n/a')+'\nFuture land use: '+(f.flu||'n/a')+'\nLand type: '+(deal.landType||'n/a')+'\nAsking price: '+_hpAiPrice(deal)+'\nProperty highlights: '+(hl.join('; ')||'n/a')+'\nDescription / notes: '+String((L&&L.description)||deal.highlights||deal.description||deal.notes||'').replace(/\s+/g,' ').slice(0,900)+'\nAdvisor: '+adv.name;
   const txt=await leadAI(sys,user,700); const m=String(txt||'').match(/\{[\s\S]*\}/); if(!m) throw new Error('AI did not return JSON'); const j=JSON.parse(m[0]);
   return { subject:String(j.subject||'').trim(), previewText:String(j.previewText||'').trim(), headline:String(j.headline||'').trim(), body:String(j.body||'').trim(), bullets:Array.isArray(j.bullets)?j.bullets.map(x=>String(x).trim()).filter(Boolean):[] };
 }
@@ -62957,7 +63131,9 @@ window._mbOpen=async function(dealId, taskId){
   const link=(linkOpts[0]&&linkOpts[0].url)||((typeof _spLinkFor==='function')?_spLinkFor(deal):'https://www.thedirtdog.com');
   const copy=_mbDefaultCopy(deal, L); const mf=_mbFactsOf(deal, L);
   const aer=photos.filter(p=>p.aerial), rest=photos.filter(p=>!p.aerial);
-  const picked=[...aer.slice(0,2).map(p=>p.url), ...(rest[0]?[rest[0].url]:[])];
+  const up=photos.filter(p=>!_mbIsDrawn(p)); const upA=up.filter(p=>p.aerial), upR=up.filter(p=>!p.aerial);   // EBLASTPHOTO-20261217 — uploaded photos only
+  const picked=[...upA.slice(0,2).map(p=>p.url), ...(upR[0]?[upR[0].url]:[])];
+  const _locked=_mbPhotoLock(deal).length>0;
   window._mbState={dealId, deal, ym, taskId:taskId||'', adv, hero:picked[0]||'', link, prior:null, audience:null, draftId:'', draftKind:'', busy:false, listing:L, photos, picked, linkOpts};
   const ov=document.createElement('div'); ov.className='mr-ov fixed inset-0 flex items-center justify-center'; ov.id='mb-ov';
   ov.innerHTML=`<div class="mr-modal" style="width:min(980px,100%)" role="dialog" aria-label="Monthly e-blast">
@@ -62972,7 +63148,7 @@ window._mbOpen=async function(dealId, taskId){
             <label class="mr-lbl">Subject<input id="mb-subject" class="mr-input" style="width:100%" value="${_mrEsc(copy.subject)}" oninput="window._mbPreview()"></label>
             <label class="mr-lbl">Preview text<input id="mb-preview" class="mr-input" style="width:100%" value="${_mrEsc(copy.previewText)}"></label>
             <label class="mr-lbl">Headline<input id="mb-headline" class="mr-input" style="width:100%" value="${_mrEsc(copy.headline)}" oninput="window._mbPreview()"></label>
-            <label class="mr-lbl">Price line<input id="mb-price" class="mr-input" style="width:100%" value="${_mrEsc(_mrFmtMoney(_mrDealPrice(deal)))}" oninput="window._mbPreview()"></label>
+            <label class="mr-lbl">Price line<input id="mb-price" class="mr-input" style="width:100%" value="${_mrEsc(_hpOn(deal)?HP_TEXT:_mrFmtMoney(_mrDealPrice(deal)))}" oninput="window._mbPreview()"></label>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:.5rem"><label class="mr-lbl">Acreage<input id="mb-acres" class="mr-input" style="width:100%" value="${_mrEsc(String(mf.acreage||''))}" placeholder="e.g. 47.2" oninput="window._mbPreview()"></label><label class="mr-lbl">Zoning<input id="mb-zoning" class="mr-input" style="width:100%" value="${_mrEsc(String(mf.zoning||''))}" placeholder="e.g. AG / PD" oninput="window._mbPreview()"></label></div>
             ${(!mf.acreage||!mf.zoning)?`<div class="mr-note mb-warn">${!mf.acreage&&!mf.zoning?'Acreage and zoning are':(!mf.acreage?'Acreage is':'Zoning is')} blank on the deal card — type ${!mf.acreage&&!mf.zoning?'them':'it'} here for this e-blast (and fix the card).</div>`:''}
             <label class="mr-lbl">Body<textarea id="mb-body" class="mr-textarea" style="min-height:110px" oninput="window._mbPreview()">${_mrEsc(copy.body)}</textarea></label>
@@ -62981,7 +63157,7 @@ window._mbOpen=async function(dealId, taskId){
             ${linkOpts.length>1?`<div class="mr-row" style="gap:.35rem;flex-wrap:wrap;margin-top:-.25rem">${linkOpts.map(o=>`<button type="button" class="mr-btn mr-btn-sm" data-u="${_mrEsc(o.url)}" onclick="document.getElementById('mb-link').value=this.dataset.u;window._mbPreview()">${_mrEsc(o.label)}</button>`).join('')}</div>`:''}
             ${!linkOpts.length?`<div class="mr-note mb-warn" style="margin-top:-.25rem">No property website on this listing yet, so the link goes to thedirtdog.com. Use 🌐 Create Listing Website on the deal card, or add the website link in 📬 Monthly report assets.</div>`:''}
             <div><div class="mr-lbl">Pictures <span class="mr-note">(tick up to 5 · the first ticked is the big one at the top · aerials are listed first)</span></div><div id="mb-photos" class="mr-row" style="gap:.5rem;flex-wrap:wrap"></div>
-              <div class="mr-row" style="gap:.5rem;margin-top:.45rem;align-items:center;flex-wrap:wrap"><button type="button" class="mr-btn mr-btn-sm" id="mb-aerial-btn" onclick="window._mbMakeAerial(this)">🛰 ${deal.eblastAerialUrl?'Redraw':'Make'} aerial with parcel lines</button><span class="mr-note" id="mb-aerial-note" role="status" aria-live="polite"></span></div></div>
+              <div class="mr-note" id="mb-site-note" role="status" aria-live="polite" style="margin-top:.35rem"></div><div class="mr-row" style="gap:.5rem;margin-top:.45rem;align-items:center;flex-wrap:wrap;${_locked?'display:none':''}"><button type="button" class="mr-btn mr-btn-sm" id="mb-aerial-btn" onclick="window._mbMakeAerial(this)">🛰 ${deal.eblastAerialUrl?'Redraw':'Make'} aerial with parcel lines</button><span class="mr-note" id="mb-aerial-note" role="status" aria-live="polite"></span></div></div>
             ${_mbModeHtml('mb')}
             <div class="mr-row" style="gap:.5rem;margin-top:.3rem"><button class="mr-btn mr-btn-primary" id="mb-create-btn" onclick="window._mbCreate(this)">📧 Build & send</button><span class="mr-note" id="mb-create-note"></span></div>
           </div>
@@ -62994,7 +63170,7 @@ window._mbOpen=async function(dealId, taskId){
   </div>`;
   ov.insertAdjacentHTML('afterbegin','<style>.mb-warn{color:#b45309}html.dark .mb-warn{color:#fbbf24}#mb-photos label{min-width:44px;min-height:44px}</style>');
   document.body.appendChild(ov); window._mbRenderPhotos(); window._mbPreview();
-  if(!aer.length && (((deal.parcelRaw||[]).length)||deal.folioNumber||deal.parcelId||deal.propertyAddress)) window._mbMakeAerial(null, true);   // EBLASTAERIAL-20261019: no aerial on file → draw one
+  { const _st=window._mbState; _st.defaults={}; ['mb-subject','mb-preview','mb-headline','mb-price','mb-acres','mb-zoning','mb-body','mb-bullets','mb-link'].forEach(id=>{ _st.defaults[id]=document.getElementById(id)?.value||''; }); window._mbApplySite(_st); }   // EBLASTPHOTO-20261217 — website first; Terra no longer draws an aerial by itself   // EBLASTAERIAL-20261019: no aerial on file → draw one
   _mbStatus(deal, ym).then(s=>{ const el=document.getElementById('mb-status'); if(!el||!window._mbState) return; el.textContent=s.sent.length?(_mrMonthLabel(ym)+': '+s.sent.length+' e-blast'+(s.sent.length===1?'':'s')+' already on this listing ✓ — '+(s.sent[0].subject||'')):(_mrMonthLabel(ym)+': no e-blast yet on this listing.'); });
   _mbPrior(deal).then(prior=>{ const st=window._mbState; if(!st) return; st.prior=prior; const box=document.getElementById('mb-prior'); if(!box) return;
     if(!prior.length){ box.innerHTML='<span class="mr-muted">No e-blast about this listing in the last 6 months — build a new one below.</span>'; return; }
@@ -63023,7 +63199,8 @@ window._mbTogglePhoto=function(i,on){
   st.hero=st.picked[0]||''; window._mbRenderPhotos(); window._mbPreview();
 };
 window._mbMakeAerial=async function(btn, auto){
-  const st=window._mbState; if(!st||st.aerialBusy) return; st.aerialBusy=true;
+  const st=window._mbState; if(!st||st.aerialBusy) return; if(_mbPhotoLock(st.deal).length){ showToast('This listing uses only its own photo — no drawn aerial','info'); return; }   // EBLASTPHOTO-20261217
+  st.aerialBusy=true;
   const b=btn||document.getElementById('mb-aerial-btn'); const done=b?elcBusy(b,'Drawing parcel lines…'):()=>{}; const note=document.getElementById('mb-aerial-note');
   const say=t=>{ const el=document.getElementById('mb-aerial-note'); if(el&&window._mbState===st) el.textContent=t; };
   say('Finding the parcel boundary…');
@@ -63052,7 +63229,7 @@ window._mbPreview=function(){
   const facts=_mbFactsFromForm(st.deal);
   const pics=(st.picked||[]).length?st.picked:(st.hero?[st.hero]:[]); const hero=pics[0]||''; const gal=pics.slice(1,5);
   const link=v('mb-link').trim(); const linkShown=link.replace(/^https?:\/\//i,'').replace(/\/$/,'');
-  pv.innerHTML=`<div style="background:#fff;border-radius:8px;overflow:hidden;font-family:Arial,sans-serif;font-size:13px;color:#1F2933"><div style="background:#DA291C;color:#fff;padding:8px 12px;font-size:10px;letter-spacing:.1em;text-transform:uppercase;font-weight:700">Available Land · Eshenbaugh Land Company</div>${hero?`<img src="${_mrEsc(hero)}" alt="" style="width:100%;display:block">`:''}<div style="padding:12px"><div style="font-family:Georgia,serif;font-size:18px;font-weight:700">${_mrEsc(v('mb-headline'))}</div><div style="color:#6E7480;font-size:12px;margin-top:3px">${_mrEsc(_mrDealAddr(st.deal))}</div>${v('mb-price')?`<div style="color:#DA291C;font-weight:700;font-size:15px;margin-top:6px">${_mrEsc(v('mb-price'))}</div>`:''}${facts.length?`<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:8px">${facts.map(f=>`<div style="flex:1 1 70px;border:1px solid #e5e7eb;border-radius:4px;padding:5px 7px"><div style="font-size:9px;letter-spacing:.08em;text-transform:uppercase;color:#6E7480">${_mrEsc(f.label)}</div><div style="font-weight:700;font-size:13px">${_mrEsc(f.value)}</div></div>`).join('')}</div>`:''}<p style="margin:10px 0 0;line-height:1.45;white-space:pre-wrap">${_mrEsc(v('mb-body'))}</p>${bullets.length?`<div style="margin-top:10px;font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#DA291C">Property highlights</div><ul style="margin:4px 0 0;padding-left:18px">${bullets.map(b=>`<li>${_mrEsc(b)}</li>`).join('')}</ul>`:''}${gal.length?`<div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-top:10px">${gal.map((u,i)=>`<img src="${_mrEsc(u)}" alt="" style="width:100%;display:block;border-radius:4px;${gal.length%2&&i===gal.length-1?'grid-column:1 / -1':''}">`).join('')}</div>`:''}<div style="margin-top:12px"><span style="background:#DA291C;color:#fff;padding:7px 12px;border-radius:5px;font-weight:700;font-size:12px">View the property website →</span></div>${link?`<div style="margin-top:6px;font-size:11px;color:#6E7480">Property website: <span style="color:#DA291C;word-break:break-all">${_mrEsc(linkShown)}</span></div>`:''}<div style="margin-top:12px;font-size:12px"><b>${_mrEsc(st.adv.name||'Eshenbaugh Land Company')}</b>${st.adv.designations?', '+_mrEsc(st.adv.designations):''}${st.adv.phone?'<br>'+_mrEsc(st.adv.phone):''}</div></div></div>`;
+  pv.innerHTML=`<div style="background:#fff;border-radius:8px;overflow:hidden;font-family:Arial,sans-serif;font-size:13px;color:#1F2933"><div style="background:#DA291C;color:#fff;padding:8px 12px;font-size:10px;letter-spacing:.1em;text-transform:uppercase;font-weight:700">Available Land · Eshenbaugh Land Company</div>${hero?`<img src="${_mrEsc(hero)}" alt="" style="width:100%;display:block">`:''}<div style="padding:12px"><div style="font-family:Georgia,serif;font-size:18px;font-weight:700">${_mrEsc(v('mb-headline'))}</div><div style="color:#6E7480;font-size:12px;margin-top:3px">${_mrEsc(((st.site&&st.site.match&&st.site.match.address)||_mrDealAddr(st.deal)))}</div>${v('mb-price')?`<div style="color:#DA291C;font-weight:700;font-size:15px;margin-top:6px">${_mrEsc(v('mb-price'))}</div>`:''}${facts.length?`<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:8px">${facts.map(f=>`<div style="flex:1 1 70px;border:1px solid #e5e7eb;border-radius:4px;padding:5px 7px"><div style="font-size:9px;letter-spacing:.08em;text-transform:uppercase;color:#6E7480">${_mrEsc(f.label)}</div><div style="font-weight:700;font-size:13px">${_mrEsc(f.value)}</div></div>`).join('')}</div>`:''}<p style="margin:10px 0 0;line-height:1.45;white-space:pre-wrap">${_mrEsc(v('mb-body'))}</p>${bullets.length?`<div style="margin-top:10px;font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#DA291C">Property highlights</div><ul style="margin:4px 0 0;padding-left:18px">${bullets.map(b=>`<li>${_mrEsc(b)}</li>`).join('')}</ul>`:''}${gal.length?`<div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-top:10px">${gal.map((u,i)=>`<img src="${_mrEsc(u)}" alt="" style="width:100%;display:block;border-radius:4px;${gal.length%2&&i===gal.length-1?'grid-column:1 / -1':''}">`).join('')}</div>`:''}<div style="margin-top:12px"><span style="background:#DA291C;color:#fff;padding:7px 12px;border-radius:5px;font-weight:700;font-size:12px">View the property website →</span></div>${link?`<div style="margin-top:6px;font-size:11px;color:#6E7480">Property website: <span style="color:#DA291C;word-break:break-all">${_mrEsc(linkShown)}</span></div>`:''}<div style="margin-top:12px;font-size:12px"><b>${_mrEsc(st.adv.name||'Eshenbaugh Land Company')}</b>${st.adv.designations?', '+_mrEsc(st.adv.designations):''}${st.adv.phone?'<br>'+_mrEsc(st.adv.phone):''}</div></div></div>`;
 };
 window._mbDraft=async function(btn){
   const st=window._mbState; if(!st) return; const done=elcBusy(btn,'Drafting…');
@@ -63088,11 +63265,12 @@ window._mbResend=async function(btn){
   try{
     const {mode, scheduleAt}=_mbModeOf('mb-rs'); const subject=(document.getElementById('mb-rs-subject')?.value||'').trim(); if(!subject) throw new Error('Subject is required.');
     const prior=(st.prior||[]).find(x=>x.id===st.resendOf)||{};
+    if(_hpOn(st.deal) && (Date.parse(prior.sendTime||'')||0) < (+st.deal.hidePriceAt||0)) throw new Error('🙈 Don’t disclose price was checked after this e-blast went out, so it may show the price. Build a new e-blast instead.');   // HIDEPRICE-20261218
     if(!(await _mbConfirmSend(mode, scheduleAt, 'the e-blast', (prior.listName||'the same audience')+(prior.segment?' · '+prior.segment:'')))) return;
     st.busy=true; const done=elcBusy(btn, mode==='test'?'Sending test…':mode==='send'?'Sending…':'Scheduling…');
     try{
       const body={subject, previewText:document.getElementById('mb-rs-preview')?.value||undefined, mode, scheduleAt, testEmails:[currentUser?.email].filter(Boolean)};
-      const r= st.draftId ? await _spWorkerPost('/mailchimp/send',{campaignId:st.draftId, ...body}) : await _spWorkerPost('/mailchimp/replicate',{campaignId:st.resendOf, ...body});
+      const r= st.draftId ? await _spWorkerPost('/mailchimp/send',{campaignId:st.draftId, ...body}) : await _spWorkerPost('/mailchimp/replicate',{campaignId:st.resendOf, ...body, dealId:st.deal&&st.deal.id});
       await _mbAfterDelivery(r, mode, {replicatedFrom:st.resendOf});
     } finally { st.busy=false; done(); }
   }catch(e){ console.error('[mb] resend',e); showToast(e.message,'error',8000); }
@@ -63110,8 +63288,10 @@ window._mbCreate=async function(btn){
     try{
       const d=st.deal; const facts=_mbFactsFromForm(d);   // EBLASTAERIAL-20261019: acreage + zoning from the form
       const pics=(st.picked||[]).length?st.picked.slice(0,5):(st.hero?[st.hero]:[]);
-      const content={kicker:'Available Land', hero:pics[0]||'', gallery:pics.slice(1,5), headline:v('mb-headline'), address:_mrDealAddr(d), price:v('mb-price'), facts:facts.slice(0,4), body:v('mb-body'), highlightsTitle:'Property highlights', bullets:v('mb-bullets').split('\n').map(x=>x.trim()).filter(Boolean), link:v('mb-link'), linkLabel:'View the property website', showLinkText:true, advisor:st.adv};
-      const body={listId, segmentIds, subject, previewText:v('mb-preview'), fromName:st.adv.name||'Eshenbaugh Land Company', replyTo:st.adv.email||'', title:'Terra e-blast '+_mrLocalDate(Date.now())+' — '+_mrDealName(d), mode, scheduleAt, testEmails:[currentUser?.email].filter(Boolean), content};
+      if(pics[0] && _mbIsDrawn(pics[0])) throw new Error('The top picture is a Terra-drawn aerial — make an uploaded or thedirtdog.com photo the first picture.');   // EBLASTPHOTO-20261217
+      { const leak=_hpLeak(d,[subject,v('mb-preview'),v('mb-headline'),v('mb-price'),v('mb-body'),v('mb-bullets')].join('\n')); if(leak) throw new Error('🙈 Don’t disclose price is checked on this listing, but the e-blast shows “'+leak+'”. Change it to “'+HP_TEXT+'”.'); }   // HIDEPRICE-20261218
+      const content={kicker:'Available Land', hero:pics[0]||'', gallery:pics.slice(1,5), headline:v('mb-headline'), address:(st.site&&st.site.match&&st.site.match.address)||_mrDealAddr(d), price:v('mb-price'), facts:facts.slice(0,4), body:v('mb-body'), highlightsTitle:'Property highlights', bullets:v('mb-bullets').split('\n').map(x=>x.trim()).filter(Boolean), link:v('mb-link'), linkLabel:'View the property website', showLinkText:true, advisor:st.adv};
+      const body={listId, segmentIds, subject, previewText:v('mb-preview'), fromName:st.adv.name||'Eshenbaugh Land Company', replyTo:st.adv.email||'', title:'Terra e-blast '+_mrLocalDate(Date.now())+' — '+_mrDealName(d), mode, scheduleAt, testEmails:[currentUser?.email].filter(Boolean), content, dealId:d.id};
       st.draftKind='create';
       const r= st.draftId ? await _spWorkerPost('/mailchimp/send',{campaignId:st.draftId, subject, previewText:v('mb-preview'), mode, scheduleAt, testEmails:body.testEmails}) : await _spWorkerPost('/mailchimp/create',body);
       await _mbAfterDelivery(r, mode, {});
@@ -64363,6 +64543,7 @@ window._pzApprove=async function(id,btn){
   try{
     await updateDoc(doc(_fbDb,'prospectMailings',id),{status:'sending', approvedBy:currentUser.email, approvedAt:m.approvedAt||Date.now(), updatedAt:Date.now()});
     m.results=m.results||{}; let test=false;
+    if(m.kind==='letter' && await _pzLtFreshQr(m)) await updateDoc(doc(_fbDb,'prospectMailings',id),{qr:m.qr, qrUrl:m.qrUrl});   // LETTERQR2-20261228
     for(let i=0;i<todo.length;i+=20){
       const chunk=todo.slice(i,i+20); const token=await _fbAuth.currentUser.getIdToken();
       const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({idToken:token, mailingId:id, kind:m.kind||'postcard', addressPlacement:m.addressPlacement||'', front:m.kind==='letter'?'':m.front, back:m.kind==='letter'?'':m.back, size:m.size||'6x9', mailType:m.mailType||'usps_first_class', description:`ELC prospecting · ${m.advisorName} · ${m.listName}`.slice(0,250),
@@ -64441,7 +64622,10 @@ window._pzBoot=function(){ if(!currentUser || !/prospecting/.test(location.hash|
        – recent ELC closed sales nearest the owner (prices only if the advisor ticks it — same rule as the postcards).
    • One HTML file per letter (Lob caps a letter at 10,000 characters) is built at approval time from the compact data saved
      on the mailing, so the Firestore doc stays small. Letters are capped at PZ_LT_MAX per mailing.
-   • QR target: APP_CONFIG.prospecting.letterQrUrl (default https://www.thedirtdog.com/ — LETTERQR-20261211, Ryan: point it at the homepage) + ?a=<advisor>&s=l.
+   • QR target: APP_CONFIG.prospecting.letterQrUrl (default https://www.thedirtdog.com/eshenbaugh-report/ — LETTERQR2-20261228, Ryan; was the homepage, LETTERQR-20261211) + ?a=<advisor>&src=letter.
+     Never tag a thedirtdog.com link with "s": it is WordPress's search parameter, so /?…&s=l opened a Blog/News search for "l".
+   • LETTERMAP-20261228 (Ryan: "map the sales comps relative to the subject property"): Exhibit B has a street map with the owner's
+     property (★) and each recorded sale numbered to match the table.
    ======================================================= */
 const PZ_LT_MAX=300;
 const PZ_LT_QRLIB='https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js';
@@ -64453,10 +64637,10 @@ const PZ_LT_DEFAULTS={
     ['Maximum Market Reach','We put your property in front of multiple active, qualified buyers, quietly or openly, whichever you prefer, so you can compare offers on price, terms and timing.'],
     ['Zero Upfront Risk','I will personally prepare a complimentary broker opinion of value at no cost or obligation. We only earn our fee if your property sells, paid at closing.']],
 };
-function _pzLtCfg(){ const c=_pzCfg(); return {qrBase:c.letterQrUrl||'https://www.thedirtdog.com/', qrCta:c.letterQrCta||'Scan here to see our free quarterly Eshenbaugh Report',
+function _pzLtCfg(){ const c=_pzCfg(); return {qrBase:c.letterQrUrl||'https://www.thedirtdog.com/eshenbaugh-report/', qrCta:c.letterQrCta||'Scan here to see our free quarterly Eshenbaugh Report',
   placement:c.letterAddressPlacement||'insert_blank_page', bullets:c.letterBullets||PZ_LT_DEFAULTS.bullets, radii:[3,5,10,15], elcMonths:36}; }
 function _pzLtSlug(n){ return String(n||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,40); }
-function _pzLtQrUrl(name){ const b=_pzLtCfg().qrBase; return b+(b.includes('?')?'&':'?')+'a='+_pzLtSlug(name)+'&s=l'; }
+function _pzLtQrUrl(name){ const b=_pzLtCfg().qrBase; return b+(b.includes('?')?'&':'?')+'a='+_pzLtSlug(name)+'&src=letter'; }
 
 /* ---------- pure helpers (unit-tested in letter_patch/test) ---------- */
 function _pzLtMi(lat1,lng1,lat2,lng2){ const r=x=>x*Math.PI/180; const a=Math.sin(r(lat2-lat1)/2)**2+Math.cos(r(lat1))*Math.cos(r(lat2))*Math.sin(r(lng2-lng1)/2)**2; return 3958.8*2*Math.asin(Math.min(1,Math.sqrt(a))); }
@@ -64513,6 +64697,27 @@ function _pzLtFrame(rings3857, pt){
   return {b, p:pts};
 }
 function _pzLtImgUrl(b){ return 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/export?bbox='+b.join(',')+'&bboxSR=3857&imageSR=3857&size=1400,1000&format=jpg&f=image'; }
+// LETTERMAP-20261228 — street map of the comps around the subject. subj/pts = {lat,lng}; pins keep their table number; pins that would overlap are nudged apart with a line back to the true spot.
+function _pzLtCompMap(subj, pts){
+  const ok=p=>p&&isFinite(p.lat)&&isFinite(p.lng)&&p.lat&&p.lng; if(!ok(subj)) return null;
+  const list=(pts||[]).map((p,i)=>({p,n:i+1})).filter(o=>ok(o.p)); if(!list.length) return null;
+  const W=1400, H=760, all=[subj].concat(list.map(o=>o.p)).map(p=>_pzLtMerc(p.lng,p.lat));
+  const xs=all.map(p=>p[0]), ys=all.map(p=>p[1]), x0=Math.min(...xs), x1=Math.max(...xs), y0=Math.min(...ys), y1=Math.max(...ys);
+  let w=Math.max((x1-x0)*1.25,2400), h=Math.max((y1-y0)*1.3,1300); if(w/h>W/H) h=w*H/W; else w=h*W/H;
+  const cx=(x0+x1)/2, cy=(y0+y1)/2, b=[cx-w/2,cy-h/2,cx+w/2,cy+h/2].map(Math.round);
+  const px=all.map(p=>[(p[0]-b[0])*W/(b[2]-b[0]), (b[3]-p[1])*H/(b[3]-b[1])]), q=px.map(p=>p.slice());
+  for(let k=0;k<60;k++) for(let i=0;i<q.length;i++) for(let j=i+1;j<q.length;j++){
+    let dx=q[j][0]-q[i][0], dy=q[j][1]-q[i][1], d=Math.hypot(dx,dy); if(d>=60) continue;
+    if(d<1){ dx=Math.cos(j*2.4); dy=Math.sin(j*2.4); d=1; }
+    const m=(60-Math.min(d,59))/(i?2:1)+.5; if(i){ q[i][0]-=dx/d*m; q[i][1]-=dy/d*m; } q[j][0]+=dx/d*m; q[j][1]+=dy/d*m;
+    [i,j].forEach(t=>{ if(t){ q[t][0]=Math.max(32,Math.min(W-32,q[t][0])); q[t][1]=Math.max(32,Math.min(H-32,q[t][1])); } }); }
+  const R=Math.round, mi=W/((b[2]-b[0])*Math.cos(subj.lat*Math.PI/180)/1609.34), bar=[10,5,2,1,.5,.25].find(v=>v*mi<=320)||.25;
+  let svg=''; list.forEach((o,i)=>{ const a=px[i+1], c=q[i+1]; if(Math.hypot(a[0]-c[0],a[1]-c[1])>8) svg+=`<path class="l" d="M${R(a[0])} ${R(a[1])}L${R(c[0])} ${R(c[1])}"/>`; });
+  list.forEach((o,i)=>{ const c=q[i+1]; svg+=`<circle cx="${R(c[0])}" cy="${R(c[1])}" r="25"/><text x="${R(c[0])}" y="${R(c[1])+11}">${o.n}</text>`; });
+  svg+=`<path class="s" transform="translate(${R(px[0][0])} ${R(px[0][1])})" d="M0-34L9-11 33-10 14 5 21 28 0 14-21 28-14 5-33-10-9-11z"/><path class="b" d="M30 ${H-30}h${R(bar*mi)}"/><text class="k" x="30" y="${H-44}">${bar} mi</text>`;
+  return {b, svg, pins:q.map(p=>p.map(R))};
+}
+function _pzLtMapUrl(b){ return 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/export?bbox='+b.join(',')+'&bboxSR=3857&imageSR=3857&size=1400,760&format=jpg&f=image'; }
 function _pzLtRoad(v){ return _pzTitle(v).replace(/\b(Us|Sr|Cr|Nw|Ne|Sw|Se|Fl)\b/g,m=>m.toUpperCase()); }
 function _pzLtMoney(v){ return v?'$'+Math.round(v).toLocaleString('en-US'):'—'; }
 function _pzLtAc(v){ v=Number(v)||0; return v>=100?Math.round(v).toLocaleString('en-US'):(Math.round(v*100)/100).toString(); }
@@ -64531,7 +64736,9 @@ function _pzLtHtml(m, r, lvl){
   const addr=[r.a1,r.a2,[r.c,r.s].filter(Boolean).join(', ')+' '+(r.z||'')].filter(s=>String(s||'').trim()).map(E).join('<br>');
   const re=[f.street?E(f.street)+(f.city?', '+E(f.city):''):'', f.acres?'±'+E(_pzLtAc(f.acres))+' acres':'', f.county?E(f.county)+' County':''].filter(Boolean).join(' &nbsp;|&nbsp; ');
   const img=x.b?`<div class="ax"><img src="${E(_pzLtImgUrl(x.b))}" alt=""><svg viewBox="0 0 1400 1000" preserveAspectRatio="none">${String(x.p||'').split('|').filter(Boolean).map(p=>`<polygon points="${p}"/>`).join('')}</svg></div>`:'';
-  const ct=comps.length?`<table><tr><th>Location</th><th>County</th><th class="n">Acres</th><th class="n">Sale price</th><th class="n">$/acre</th><th>Sold</th><th class="n">Miles</th></tr>${comps.map(c=>`<tr><td>${E(_pzLtRoad(c.t.street||'—'))}${c.t.city?', '+E(_pzTitle(c.t.city)):''}</td><td>${E(c.t.county)}</td><td class="n">${_pzLtAc(c.t.acres)}</td><td class="n">${_pzLtMoney(c.t.price)}</td><td class="n">${_pzLtMoney(c.t.price/c.t.acres)}</td><td>${c.t.mo?_pzLtMon[c.t.mo-1]+' ':''}${c.t.yr}</td><td class="n">${c.mi!=null?c.mi:''}</td></tr>`).join('')}</table><p class="sm">Source: Florida Department of Revenue tax-roll sale records — recorded, arm’s-length sales of vacant land of an acre or more; sales of several parcels on one deed are combined. Not field-verified.</p>`:'<p>No recorded vacant-land sales of an acre or more were found near your property in the last two years.</p>';
+  const cm=S.compMap===false||x.nm?null:_pzLtCompMap({lat:f.la,lng:f.ln}, comps.map(c=>({lat:c.t.la,lng:c.t.ln})));   // LETTERMAP-20261228
+  const cmap=cm?`<div class="ax mp"><img src="${E(_pzLtMapUrl(cm.b))}" alt=""><svg viewBox="0 0 1400 760">${cm.svg}</svg></div><p class="sm">★ Your property. Numbers match the table above. Locations are approximate. Map: Esri.</p>`:'';
+  const ct=comps.length?`<table><tr>${cm?'<th>#</th>':''}<th>Location</th><th>County</th><th class="n">Acres</th><th class="n">Sale price</th><th class="n">$/acre</th><th>Sold</th><th class="n">Miles</th></tr>${comps.map((c,i)=>`<tr>${cm?`<td><b>${i+1}</b></td>`:''}<td>${E(_pzLtRoad(c.t.street||'—'))}${c.t.city?', '+E(_pzTitle(c.t.city)):''}</td><td>${E(c.t.county)}</td><td class="n">${_pzLtAc(c.t.acres)}</td><td class="n">${_pzLtMoney(c.t.price)}</td><td class="n">${_pzLtMoney(c.t.price/c.t.acres)}</td><td>${c.t.mo?_pzLtMon[c.t.mo-1]+' ':''}${c.t.yr}</td><td class="n">${c.mi!=null?c.mi:''}</td></tr>`).join('')}</table><p class="sm">Source: Florida Department of Revenue tax-roll sale records — recorded, arm’s-length sales of vacant land of an acre or more; sales of several parcels on one deed are combined. Not field-verified.</p>${cmap}`:'<p>No recorded vacant-land sales of an acre or more were found near your property in the last two years.</p>';
   const et=elc.length?`<h3>Recent sales by Eshenbaugh Land Company advisors</h3><table><tr><th>Property</th><th>County</th><th class="n">Acres</th>${S.elcPrice?'<th class="n">Sale price</th>':''}<th>Sold</th></tr>${elc.map(e=>`<tr><td>${E(e.t)}</td><td>${E(e.county)}</td><td class="n">${e.acres?_pzLtAc(e.acres):''}</td>${S.elcPrice?`<td class="n">${e.price?_pzLtMoney(e.price):''}</td>`:''}<td>${E(e.when)}</td></tr>`).join('')}</table>`:'';
   const ret=m.ret||{line1:'304 S. Willow Ave.',city:'Tampa',state:'FL',zip:'33606'};
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>@page{size:8.5in 11in;margin:0}*{box-sizing:border-box}body{margin:0;font:10.5pt/1.4 Georgia,serif;color:#111}
@@ -64539,7 +64746,7 @@ function _pzLtHtml(m, r, lvl){
 .lh{display:flex;align-items:center;border-bottom:3px solid #DA291C;padding-bottom:.08in;margin-bottom:.2in}.lh .lg{height:.72in}.qr{margin-left:auto;display:flex;align-items:center;gap:.1in;max-width:3.3in}.qr img{width:.95in;height:.95in;image-rendering:pixelated}.qr span{font:bold 9.5pt/1.25 Arial,sans-serif;color:#DA291C;text-align:right}
 h3{font:bold 11pt Arial,sans-serif;color:#DA291C;margin:.14in 0 .04in}p{margin:0 0 .1in}ul{margin:0 0 .1in;padding-left:.22in}li{margin-bottom:.04in}.re{font-weight:bold;margin:.12in 0}
 .sig{margin-top:.12in}.sm{font:7.8pt/1.3 Arial,sans-serif;color:#555}.ft{position:absolute;left:.8in;right:.8in;bottom:.3in;border-top:2px solid #00B2A9;padding-top:.05in;font:7.5pt Arial,sans-serif;color:#555}
-h2{font:bold 15pt Arial,sans-serif;color:#DA291C;margin:0 0 .08in}.ax{position:relative;width:6.9in;height:4.93in;background:#ccc}.ax img,.ax svg{position:absolute;left:0;top:0;width:100%;height:100%}.ax polygon{fill:none;stroke:#FFE600;stroke-width:6}
+h2{font:bold 15pt Arial,sans-serif;color:#DA291C;margin:0 0 .08in}.ax{position:relative;width:6.9in;height:4.93in;background:#ccc}.ax img,.ax svg{position:absolute;left:0;top:0;width:100%;height:100%}.ax polygon{fill:none;stroke:#FFE600;stroke-width:6}${cm?'.mp{height:3.75in}.mp circle{fill:#00696B;stroke:#fff;stroke-width:4}.mp text{font:bold 30px Arial;fill:#fff;text-anchor:middle}.mp .k{fill:#111;font-size:24px;text-anchor:start}.mp path{stroke:#111;stroke-width:4}.mp .s{fill:#DA291C;stroke:#fff}.mp .b{stroke-width:8}':''}
 table{width:100%;border-collapse:collapse;font:8.6pt Arial,sans-serif;margin:.05in 0 .06in}th{background:#DA291C;color:#fff;text-align:left;padding:.04in .06in}td{padding:.04in .06in;border-bottom:1px solid #ddd}.n{text-align:right}tr:nth-child(odd) td{background:#f6f6f6}</style></head><body>
 <div class="pg"><div class="lh"><img class="lg" src="${E(m.logo||'')}" alt="Eshenbaugh Land Company">${m.qr?`<div class="qr"><span>${E(m.qrCta||'')}</span><img src="${m.qr}" alt="QR code"></div>`:''}</div>
 <p>${E(m.dateText||'')}</p><p>${E(r.n||'')}<br>${addr}</p>${re?`<p class="re">Re: ${re}</p>`:''}<p>Dear ${vars.greeting},</p>
@@ -64555,7 +64762,8 @@ ${img?`<h2>Exhibit A – Aerial</h2>${img}<p class="sm">Subject property outline
 </body></html>`;
 }
 // Build the file for one recipient, trimming until it fits Lob's 10,000-character limit.
-function _pzLtFileFor(m, r){ for(let l=0;l<=3;l++){ const h=_pzLtHtml(m,r,l); if(h.length<=9900) return h; } return _pzLtHtml(m,{...r, x:{...(r.x||{}), b:null, p:''}},3); }
+function _pzLtFileFor(m, r){ for(let l=0;l<=3;l++){ const h=_pzLtHtml(m,r,l); if(h.length<=9900) return h; }
+  const na={...(r.x||{}), b:null, p:''}, h=_pzLtHtml(m,{...r, x:na},3); return h.length<=9900?h:_pzLtHtml(m,{...r, x:{...na, nm:1}},3); }   // last: the aerial, then the comps map
 
 /* ---------- data: sales pool, outlines, ELC sales, QR ---------- */
 function _pzLtSubj(o){ const ps=(o.parcels||[]).slice().sort((a,b)=>(b.acres||0)-(a.acres||0)); const p=ps[0]||{};
@@ -64594,9 +64802,20 @@ function _pzLtElcPool(){
     .sort((a,b)=>b.ts-a.ts);
 }
 function _pzLtLoadQrLib(){ if(window.qrcode) return Promise.resolve(window.qrcode); return new Promise((res,rej)=>{ const s=document.createElement('script'); s.src=PZ_LT_QRLIB; s.onload=()=>window.qrcode?res(window.qrcode):rej(new Error('QR library did not load')); s.onerror=()=>rej(new Error('QR library did not load')); document.head.appendChild(s); }); }
+// LETTERMAP-20261228 — black/white PNG, 1 bit per pixel: the same QR in about a third of the characters, which makes room for the comps map
+async function _pzLtPng1(sz, dark){
+  const row=Math.ceil(sz/8)+1, raw=new Uint8Array(row*sz); for(let y=0;y<sz;y++) for(let x=0;x<sz;x++) if(!dark(x,y)) raw[y*row+1+(x>>3)]|=128>>(x&7);
+  const z=new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+  const crc=u=>{ let c=-1; for(const v of u){ c^=v; for(let i=0;i<8;i++) c=c&1?(c>>>1)^0xEDB88320:c>>>1; } return (c^-1)>>>0; };
+  const be=v=>[v>>>24&255,v>>>16&255,v>>>8&255,v&255], ch=(t,d)=>{ const u=[...t].map(c=>c.charCodeAt(0)).concat([...d]); return [...be(d.length),...u,...be(crc(u))]; };
+  const out=[137,80,78,71,13,10,26,10,...ch('IHDR',[...be(sz),...be(sz),1,0,0,0,0]),...ch('IDAT',z),...ch('IEND',[])];
+  return 'data:image/png;base64,'+btoa(String.fromCharCode(...out));
+}
 async function _pzLtQrPng(text){
   const qrcode=await _pzLtLoadQrLib(); const q=qrcode(0,'M'); q.addData(text); q.make();
-  const n=q.getModuleCount(), quiet=2, sc=4, sz=(n+quiet*2)*sc; const c=document.createElement('canvas'); c.width=c.height=sz; const g=c.getContext('2d');
+  const n=q.getModuleCount(), quiet=2, sc=4, sz=(n+quiet*2)*sc;
+  if(typeof CompressionStream==='function') try{ return await _pzLtPng1(sz,(x,y)=>{ const r=Math.floor(y/sc)-quiet, k=Math.floor(x/sc)-quiet; return r>=0&&k>=0&&r<n&&k<n&&q.isDark(r,k); }); }catch(e){ console.warn('[pz-lt] 1-bit QR',e); }
+  const c=document.createElement('canvas'); c.width=c.height=sz; const g=c.getContext('2d');
   g.fillStyle='#fff'; g.fillRect(0,0,sz,sz); g.fillStyle='#000';
   for(let r=0;r<n;r++) for(let k=0;k<n;k++) if(q.isDark(r,k)) g.fillRect((k+quiet)*sc,(r+quiet)*sc,sc,sc);
   return c.toDataURL('image/png');
@@ -64609,7 +64828,7 @@ window._pzLetter=async function(){
   if(!owners.length) return;
   if(owners.length>PZ_LT_MAX){ showToast(`One letter mailing can hold ${PZ_LT_MAX} letters — uncheck some owners first (${owners.length} are checked)`,'warning',8000); return; }
   const P=_pzNbProof(); const big=(P.stats[0]||['$3B+'])[0]; const proof=/\$3B/.test(big)?'$3 billion':String(big);
-  st.lt={listId:l.id, owners, ready:false, letter:{intro:PZ_LT_DEFAULTS.intro, closing:PZ_LT_DEFAULTS.closing, showProperty:true, elc:true, elcPrice:false},
+  st.lt={listId:l.id, owners, ready:false, letter:{intro:PZ_LT_DEFAULTS.intro, closing:PZ_LT_DEFAULTS.closing, showProperty:true, compMap:true, elc:true, elcPrice:false},
     m:{adv:{name:adv.name||me.name, nameWithDesignations:adv.nameWithDesignations||'', title:adv.title||'Land Advisor', phone:adv.phone||'', email:adv.email||me.email},
       logo:_pzCfg().logoUrl||'https://terra.dirtdog.com/esh/assets/logo.png', ret:_pzCfg().returnAddress, qrCta:_pzLtCfg().qrCta, qrUrl:_pzLtQrUrl(adv.name||me.name), proof, bullets:_pzLtCfg().bullets,
       dateText:new Date().toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'}), pool:[], elc:[]}, recips:[]};
@@ -64621,6 +64840,7 @@ window._pzLetter=async function(){
       <label class="mr-lbl" for="pz-lt-intro">Opening paragraph <span class="mr-muted">({{property}} = “your 5.3 acres on Dream Falls in Wesley Chapel”, {{first}} = your first name)</span></label><textarea id="pz-lt-intro" class="mr-textarea" rows="6" maxlength="700" oninput="window._pzLtEdit()">${_pzEsc(st.lt.letter.intro)}</textarea>
       <label class="pz-check"><input type="checkbox" id="pz-lt-prop" checked onchange="window._pzLtEdit()"> “What we see in your property” paragraph (acreage, county, use, wetlands flag, nearby sales)</label>
       <label class="mr-lbl" for="pz-lt-close">Closing paragraph</label><textarea id="pz-lt-close" class="mr-textarea" rows="5" maxlength="600" oninput="window._pzLtEdit()">${_pzEsc(st.lt.letter.closing)}</textarea>
+      <label class="pz-check"><input type="checkbox" id="pz-lt-map" checked onchange="window._pzLtEdit()"> Exhibit: map of the recorded sales around the owner’s property</label>
       <label class="pz-check"><input type="checkbox" id="pz-lt-elc" checked onchange="window._pzLtEdit()"> Exhibit: recent sales by ELC advisors (closest to each owner)</label>
       <label class="pz-check"><input type="checkbox" id="pz-lt-elcp" onchange="window._pzLtEdit()"> …show ELC sale prices <span class="mr-muted">(only if the sellers are OK with it)</span></label>
       <div class="mr-muted" style="margin:.4rem 0">QR (top right): “${_pzEsc(st.lt.m.qrCta)}” → <a href="${_pzEsc(st.lt.m.qrUrl)}" target="_blank" rel="noopener">${_pzEsc(st.lt.m.qrUrl)}</a></div>
@@ -64639,11 +64859,11 @@ window._pzLetter=async function(){
     const elc=_pzLtElcPool(); const used=new Map(), usedE=new Map(); const P2=[], E2=[];
     lt.recips=owners.map((o,i)=>{ const s=subjs[i]; const pc=_pzLtPickComps(s,pool,_pzLtCfg().radii,5); const pe=_pzLtPickElc(s,elc,3);
       const fr=_pzLtFrame(s.oids.flatMap(id=>(rings.get(id)||{}).r||[]), s);
-      const c=pc.idx.map(k=>{ if(!used.has(k)){ used.set(k,P2.length); const t=pool[k]; P2.push({pids:[],acres:t.acres,price:t.price,yr:t.yr,mo:t.mo,county:t.county,street:t.street,city:t.city}); } return used.get(k); });
+      const c=pc.idx.map(k=>{ if(!used.has(k)){ used.set(k,P2.length); const t=pool[k]; P2.push({pids:[],acres:t.acres,price:t.price,yr:t.yr,mo:t.mo,county:t.county,street:t.street,city:t.city,la:Math.round(t.lat*1e5)/1e5,ln:Math.round(t.lng*1e5)/1e5}); } return used.get(k); });
       const e=pe.map(k=>{ if(!usedE.has(k)){ usedE.set(k,E2.length); const z=elc[k]; E2.push({t:z.t,county:z.county,acres:z.acres,price:z.price,when:z.when}); } return usedE.get(k); });
       const wet=s.oids.some(id=>(rings.get(id)||{}).w===true);
       return {k:o.id, n:String(o.name).slice(0,40), a1:o.mail.line1, a2:o.mail.line2||'', c:o.mail.city, s:o.mail.state, z:o.mail.zip, g:o.greeting, p:_pzPropertyPhrase(o),
-        x:{c, d:pc.mi, r:pc.r, n:pc.count, e, b:fr?fr.b:null, p:fr?fr.p:'', f:{acres:s.acres, county:s.county, street:s.street, city:s.city, dor:s.dor, wet}}}; });
+        x:{c, d:pc.mi, r:pc.r, n:pc.count, e, b:fr?fr.b:null, p:fr?fr.p:'', f:{acres:s.acres, county:s.county, street:s.street, city:s.city, dor:s.dor, wet, la:s.lat||null, ln:s.lng||null}}}; });
     lt.m.pool=P2; lt.m.elc=E2; lt.ready=true;
     const withC=lt.recips.filter(r=>r.x.c.length).length;
     prog(`✓ ${pool.length.toLocaleString()} recorded land sales read · ${withC.toLocaleString()} of ${lt.recips.length.toLocaleString()} letters have nearby sales · ${E2.length} ELC sales used`);
@@ -64652,9 +64872,11 @@ window._pzLetter=async function(){
   }catch(e){ console.warn('[pz-lt]',e); prog('Could not build the exhibits: '+e.message+' — close and try again.'); }
 };
 function _pzLtRead(){ const st=_pzState(); const lt=st.lt; if(!lt) return null; const g=id=>document.getElementById(id);
-  if(g('pz-lt-intro')){ lt.letter.intro=g('pz-lt-intro').value; lt.letter.closing=g('pz-lt-close').value; lt.letter.showProperty=g('pz-lt-prop').checked; lt.letter.elc=g('pz-lt-elc').checked; lt.letter.elcPrice=g('pz-lt-elcp').checked; }
+  if(g('pz-lt-intro')){ lt.letter.intro=g('pz-lt-intro').value; lt.letter.closing=g('pz-lt-close').value; lt.letter.showProperty=g('pz-lt-prop').checked; lt.letter.compMap=g('pz-lt-map').checked; lt.letter.elc=g('pz-lt-elc').checked; lt.letter.elcPrice=g('pz-lt-elcp').checked; }
   return lt; }
-function _pzLtMailing(lt){ return {...lt.m, letter:{intro:lt.letter.intro, closing:lt.letter.closing, showProperty:lt.letter.showProperty, elcPrice:lt.letter.elcPrice}}; }
+function _pzLtMailing(lt){ return {...lt.m, letter:{intro:lt.letter.intro, closing:lt.letter.closing, showProperty:lt.letter.showProperty, compMap:lt.letter.compMap!==false, elcPrice:lt.letter.elcPrice}}; }
+// LETTERQR2-20261228 — a mailing submitted before the QR address changed gets the current QR when it is approved (letters already mailed keep theirs)
+async function _pzLtFreshQr(m){ const u=_pzLtQrUrl((m.adv||{}).name||m.advisorName); if(m.qrUrl===u&&m.qr) return false; m.qr=await _pzLtQrPng(u); m.qrUrl=u; return true; }
 function _pzLtRecip(lt, r){ return lt.letter.elc?r:{...r, x:{...r.x, e:[]}}; }
 window._pzLtEdit=function(){
   const lt=_pzLtRead(); if(!lt||!lt.ready) return; const i=Number((document.getElementById('pz-lt-who')||{}).value||0); const r=lt.recips[i]; if(!r) return;
@@ -65635,7 +65857,7 @@ function _llrAutoCat(d){
   return {cat:'commercial', src:'guess'};
 }
 // Asking price only (LLR3-20261116) — never the purchase / contract / LOI / proposed price
-function _llrAskingPrice(d){ return Number(d.listedPrice||d.listPrice||d.askingPrice||0)||0; }
+function _llrAskingPrice(d){ if(d && d.hidePrice) return 0;   /* HIDEPRICE-20261218 */ return Number(d.listedPrice||d.listPrice||d.askingPrice||0)||0; }
 function _llrNoPriceText(t){ return !!t && !/\$\s*\d|^\s*\d[\d,.]*\s*(k|m|mm|million)?\s*$/i.test(t); }
 function _llrAcres(d){ const n=parseFloat(String(d.acreage!=null&&d.acreage!==''?d.acreage:(d.acres||'')).replace(/[^0-9.]/g,'')); if(!isFinite(n)||n<=0) return ''; let s=(Math.round(n*100)/100).toString(); if(n<1) s=s.replace(/^0/,''); return Number(s.replace(/^\./,'0.'))>=1000?Math.round(n).toLocaleString('en-US'):s; }
 function _llrAddrParts(d){ return String(d.propertyAddress||d.address||'').split(',').map(x=>x.trim()).filter(Boolean); }
@@ -65655,6 +65877,7 @@ function _llrZoning(d){ const z=String(d.zoning||'').trim(); return z?('Zoned '+
 function _llrAdvisors(d){ return _mktActiveOnly(_mrAdvisorsOf(d)).filter(a=>a.name); }   // MKTACTIVE-20261201
 function _llrPriceInfo(d){
   const many=_llrAdvisors(d).length>1; const contact='Contact Advisor'+(many?'s':'')+' for Pricing';
+  if(d && d.hidePrice) return {text:d.dealType==='lease'?'Contact Advisor'+(many?'s':'')+' for Lease Terms':contact, src:'🙈 Don’t disclose price is checked on the card'};   // HIDEPRICE-20261218 — beats every override
   const o=String(d.llrPriceText||'').trim();
   if(o) return _llrNoPriceText(o)&&/call|contact|unpriced|tbd|request|offer|detail/i.test(o)?{text:contact, src:'override says “'+o+'”'}:{text:/^\$/.test(o)?'Asking '+o:o, src:'override'};
   const r=String(d.reportPriceText||'').trim();
@@ -65677,11 +65900,12 @@ function _llrAutoLink(d){
 function _llrLink(d){ const o=String(d.llrUrl||'').trim(); return /^https?:\/\//i.test(o)?o:_llrAutoLink(d); }
 function _llrPhotoCandidates(d){
   const out=[]; const seen=new Set(); const add=(url,label)=>{ if(!url||seen.has(url)) return; seen.add(url); out.push({url,label}); };
+  if(_mbPhotoLock(d).length) return _mbPhotoLock(d).map(url=>({url,label:'Card photo (locked)'}));   // EBLASTPHOTO-20261217
   add(d.primaryPhotoUrl,'Card photo'); add(d.eblastAerialUrl,'Aerial with parcel lines (Terra)'); add(d.reportWebsitePhotoUrl,'Website screenshot');
   try{ (typeof _mbPhotoCandidates==='function'?_mbPhotoCandidates(d,null):[]).forEach(p=>add(p.url,p.label)); }catch(_){}
   return out;
 }
-function _llrPhoto(d){ return String(d.llrPhotoUrl||'').trim()||((_llrPhotoCandidates(d)[0]||{}).url)||''; }
+function _llrPhoto(d){ return String(d.llrPhotoUrl||'').trim()||((_llrPhotoCandidates(d).find(p=>!_mbIsDrawn(p))||{}).url)||''; }   // EBLASTPHOTO-20261217 — never auto-picks a drawn aerial
 
 /* ---------- run scope: office + land type (LLR2-20261116) ---------- */
 const LLR_OFFICES=[['','Company-wide'],['Tampa','Tampa advisors'],['Orlando','Orlando advisors'],['North Florida','North Florida advisors']];   // NFLOFFICE-20261201
@@ -68412,13 +68636,13 @@ function _spPhotoCandidates(deal){
 function _spDefaultCaption(deal){
   const adv=_mktLead(deal);   // MKTACTIVE-20261201
   const bits=[]; if(deal.acreage) bits.push(Number(deal.acreage).toLocaleString('en-US',{maximumFractionDigits:2})+'± acres'); if(deal.county) bits.push(deal.county+' County'); if(deal.zoning) bits.push('zoned '+deal.zoning); if(deal.landType) bits.push(deal.landType);
-  const price=_mrDealPrice(deal);
-  return 'NEW LISTING — '+_mrDealName(deal)+'\n'+_mrDealAddr(deal)+(bits.length?'\n'+bits.join(' · '):'')+(price?'\nAsking '+_mrFmtMoney(price):'')+'\n\nContact '+(adv.name||'Eshenbaugh Land Company')+(adv.phone?' · '+adv.phone:'')+'\n'+_spLinkFor(deal)+'\n\n#LandForSale #FloridaLand #TampaBay #EshenbaughLandCompany';
+  const price=_hpOn(deal)?0:_mrDealPrice(deal);   /* HIDEPRICE-20261218 */
+  return 'NEW LISTING — '+_mrDealName(deal)+'\n'+_mrDealAddr(deal)+(bits.length?'\n'+bits.join(' · '):'')+(price?'\nAsking '+_mrFmtMoney(price):(_hpOn(deal)?'\n'+HP_TEXT:''))+'\n\nContact '+(adv.name||'Eshenbaugh Land Company')+(adv.phone?' · '+adv.phone:'')+'\n'+_spLinkFor(deal)+'\n\n#LandForSale #FloridaLand #TampaBay #EshenbaughLandCompany';
 }
 async function _spAiCaption(deal){
   const adv=_mktLead(deal);   // MKTACTIVE-20261201
   const sys='You write social media captions for Eshenbaugh Land Company, a Florida land brokerage. Write ONE caption (60-110 words) announcing a new land listing, suitable for both a Facebook Page and a LinkedIn Company Page: a strong first line, 2-3 concrete facts (only facts given), a call to action naming the advisor, then the link on its own line, then 3-5 hashtags on the last line. Plain text, at most 2 emojis, no markdown, no invented numbers.';
-  const user='Property: '+_mrDealName(deal)+'\nAddress: '+_mrDealAddr(deal)+'\nAcreage: '+(deal.acreage||'n/a')+'\nCounty: '+(deal.county||'n/a')+'\nZoning: '+(deal.zoning||'n/a')+'\nLand type: '+(deal.landType||'n/a')+'\nAsking price: '+(_mrFmtMoney(_mrDealPrice(deal))||'call for details')+'\nHighlights / notes: '+String(deal.highlights||deal.description||deal.notes||'').replace(/\s+/g,' ').slice(0,600)+'\nAdvisor: '+(adv.name||'')+(adv.phone?' '+adv.phone:'')+'\nLink: '+_spLinkFor(deal);
+  const user='Property: '+_mrDealName(deal)+'\nAddress: '+_mrDealAddr(deal)+'\nAcreage: '+(deal.acreage||'n/a')+'\nCounty: '+(deal.county||'n/a')+'\nZoning: '+(deal.zoning||'n/a')+'\nLand type: '+(deal.landType||'n/a')+'\nAsking price: '+_hpAiPrice(deal)+'\nHighlights / notes: '+String(deal.highlights||deal.description||deal.notes||'').replace(/\s+/g,' ').slice(0,600)+'\nAdvisor: '+(adv.name||'')+(adv.phone?' '+adv.phone:'')+'\nLink: '+_spLinkFor(deal);
   const txt=await leadAI(sys,user,500); return txt.trim();
 }
 window._spMarketingBlock=function(deal){
@@ -68511,6 +68735,7 @@ window._spPost=async function(btn){
   const message=(document.getElementById('sp-msg')?.value||'').trim(); const link=(document.getElementById('sp-link')?.value||'').trim();
   if(!platforms.length){ showToast('Pick at least one page','warning'); return; }
   if(!message){ showToast('Write a caption first','warning'); return; }
+  { const leak=_hpLeak(st.deal,message); if(leak){ showToast('🙈 Don’t disclose price is checked — the caption shows “'+leak+'”. Change it to “'+HP_TEXT+'”.','warning',8000); return; } }   // HIDEPRICE-20261218
   if(message.length>3000){ showToast('Caption is over 3,000 characters','warning'); return; }
   const ok=await elcConfirm('Send this post to '+platforms.map(p=>p==='facebook'?'the Facebook Page':'the LinkedIn Company Page').join(' and ')+'?\n\nEvery post goes to Nick to approve first (task + email). It goes live as soon as he approves — he can edit it or send it back.',{title:'Post to social media',okLabel:'Send for approval'});   // SOCIALAPPROVE-20261211
   if(!ok) return;
@@ -68679,14 +68904,14 @@ window._lpRefreshBio=async function(){
 function _lpDefaultCaption(deal){
   const b=(typeof getAdvisorBio==='function'&&currentUser)?getAdvisorBio(currentUser.uid):{};
   const bits=[]; if(deal.acreage) bits.push(Number(deal.acreage).toLocaleString('en-US',{maximumFractionDigits:2})+'± acres'); if(deal.county) bits.push(deal.county+' County'); if(deal.zoning) bits.push('zoned '+deal.zoning); if(deal.landType) bits.push(deal.landType);
-  const price=_mrDealPrice(deal);
-  return 'I’m representing '+_mrDealName(deal)+' — now available through Eshenbaugh Land Company.\n'+_mrDealAddr(deal)+(bits.length?'\n'+bits.join(' · '):'')+(price?'\nAsking '+_mrFmtMoney(price):'')
+  const price=_hpOn(deal)?0:_mrDealPrice(deal);   /* HIDEPRICE-20261218 */
+  return 'I’m representing '+_mrDealName(deal)+' — now available through Eshenbaugh Land Company.\n'+_mrDealAddr(deal)+(bits.length?'\n'+bits.join(' · '):'')+(price?'\nAsking '+_mrFmtMoney(price):(_hpOn(deal)?'\n'+HP_TEXT:''))
     +'\n\nIf you or someone you know is looking for land in this area, reach out'+((b&&b.phone)?' — '+b.phone:'')+'.\n'+_spLinkFor(deal)+'\n\n#LandForSale #FloridaLand #CommercialRealEstate #EshenbaughLandCompany';
 }
 async function _lpAiCaption(deal){
   const b=(typeof getAdvisorBio==='function'&&currentUser)?getAdvisorBio(currentUser.uid):{};
   const sys='You write LinkedIn posts for a land broker at Eshenbaugh Land Company (Florida) to publish on their OWN personal LinkedIn profile, in the FIRST PERSON ("I", "my client"). Write ONE post of 70-130 words about a land listing they represent: a natural, professional opening line (not salesy clichés), 2-3 concrete facts taken ONLY from the data given, who the site suits, then an invitation to message or call them. End with the link on its own line, then 3-5 relevant hashtags including #EshenbaughLandCompany. Never invent facts, never mention commission, and NEVER say "last call", "expiring", "expires" or anything implying the listing is ending. Return only the post text.';
-  const user='Advisor: '+((b&&b.nameWithDesignations)||currentUser.name||'')+(b&&b.phone?'\nAdvisor phone: '+b.phone:'')+'\nProperty: '+_mrDealName(deal)+'\nAddress: '+_mrDealAddr(deal)+'\nAcreage: '+(deal.acreage||'n/a')+'\nCounty: '+(deal.county||'n/a')+'\nZoning: '+(deal.zoning||'n/a')+'\nLand type: '+(deal.landType||'n/a')+'\nAsking price: '+(_mrFmtMoney(_mrDealPrice(deal))||'call for details')+'\nHighlights / notes: '+String(deal.highlights||deal.description||'').slice(0,900)+'\nLink: '+_spLinkFor(deal);
+  const user='Advisor: '+((b&&b.nameWithDesignations)||currentUser.name||'')+(b&&b.phone?'\nAdvisor phone: '+b.phone:'')+'\nProperty: '+_mrDealName(deal)+'\nAddress: '+_mrDealAddr(deal)+'\nAcreage: '+(deal.acreage||'n/a')+'\nCounty: '+(deal.county||'n/a')+'\nZoning: '+(deal.zoning||'n/a')+'\nLand type: '+(deal.landType||'n/a')+'\nAsking price: '+_hpAiPrice(deal)+'\nHighlights / notes: '+String(deal.highlights||deal.description||'').slice(0,900)+'\nLink: '+_spLinkFor(deal);
   return String(await leadAI(sys,user,600)||'').trim();
 }
 window._lpOpen=async function(dealId, taskId){
@@ -68780,6 +69005,7 @@ window._lpPost=async function(btn){
   const st=window._lpState; if(!st||st.posting) return; if(_dnmGuard(st.deal||st.dealId,'social posting')) return;
   const message=(document.getElementById('lp-msg')?.value||'').trim(); const link=(document.getElementById('lp-link')?.value||'').trim();
   if(!message){ showToast('Write your post first','warning'); return; }
+  { const leak=_hpLeak(st.deal,message); if(leak){ showToast('🙈 Don’t disclose price is checked — the post shows “'+leak+'”. Change it to “'+HP_TEXT+'”.','warning',8000); return; } }   // HIDEPRICE-20261218
   if(message.length>3000){ showToast('Post is over 3,000 characters','warning'); return; }
   const ok=await elcConfirm('Send this LinkedIn post for approval?\n\nEvery post goes to Nick to approve first. Once approved it goes live on your profile, is noted on this property’s history and goes on the owner’s monthly report.',{title:'Post to my LinkedIn',okLabel:'Send for approval'});   // SOCIALAPPROVE-20261211
   if(!ok) return;
